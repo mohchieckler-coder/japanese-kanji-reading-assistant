@@ -78,7 +78,9 @@ function renderFurigana() {
     toggleButton.textContent = t("popup.button.analyzing");
   } else if (phase === "enabled") {
     const count = new Intl.NumberFormat(currentLocale).format(Number(furiganaState.count) || 0);
-    statusElement.textContent = t("popup.status.enabled", { count });
+    statusElement.textContent = Number(furiganaState.count) > 0
+      ? t("popup.status.enabled", { count })
+      : t("popup.status.enabledEmpty");
     toggleButton.textContent = t("popup.button.remove");
   } else if (phase === "idle") {
     statusElement.textContent = t("popup.status.idle");
@@ -277,13 +279,15 @@ function sendTabMessage(type) {
   return chrome.tabs.sendMessage(activeTabId, { type });
 }
 
-async function injectContentScriptForLoanwordOrigins() {
+async function injectContentScript(loanwordsOnly = false) {
   const target = { tabId: activeTabId };
   await chrome.scripting.executeScript({
     target,
-    func: () => {
-      globalThis.__JP_LOANWORD_ONLY_BOOTSTRAP__ = true;
-    }
+    func: (locale, onlyOrigins) => {
+      globalThis.__JP_UI_LANGUAGE__ = locale;
+      globalThis.__JP_LOANWORD_ONLY_BOOTSTRAP__ = onlyOrigins;
+    },
+    args: [currentLocale, loanwordsOnly]
   });
   try {
     await chrome.scripting.executeScript({
@@ -295,6 +299,7 @@ async function injectContentScriptForLoanwordOrigins() {
       await chrome.scripting.executeScript({
         target,
         func: () => {
+          delete globalThis.__JP_UI_LANGUAGE__;
           delete globalThis.__JP_LOANWORD_ONLY_BOOTSTRAP__;
         }
       });
@@ -524,10 +529,7 @@ toggleButton.addEventListener("click", async () => {
     try {
       status = await sendTabMessage("TOGGLE_FURIGANA");
     } catch {
-      await chrome.scripting.executeScript({
-        target: { tabId: activeTabId },
-        files: ["content.js"]
-      });
+      await injectContentScript();
       status = await readStatus();
     }
     updateFuriganaState(status);
@@ -550,7 +552,7 @@ loanwordOriginButton.addEventListener("click", async () => {
     try {
       status = await sendTabMessage("TOGGLE_LOANWORD_ORIGINS");
     } catch {
-      await injectContentScriptForLoanwordOrigins();
+      await injectContentScript(true);
       status = await sendTabMessage("TOGGLE_LOANWORD_ORIGINS");
     }
     updateLoanwordOriginState(status);

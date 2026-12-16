@@ -153,16 +153,23 @@ export function mergeTranslationSettings(current = {}, changes = {}) {
   const existing = normalizeStoredSettings(current);
   const input = changes && typeof changes === "object" ? changes : {};
   const clearingApiKey = input.clearApiKey === true || input.apiKeyAction === "clear";
+  const suppliedApiKey = typeof input.apiKey === "string" && Boolean(input.apiKey.trim());
   let apiKey;
   if (clearingApiKey) {
     apiKey = "";
-  } else if (typeof input.apiKey === "string" && input.apiKey.trim()) {
+  } else if (suppliedApiKey) {
     apiKey = validateApiKey(input.apiKey);
   } else {
     apiKey = validateApiKey(existing.apiKey);
   }
 
   let baseUrl = validateBaseUrl(input.baseUrl ?? existing.baseUrl);
+  // This merge is shared by Save and Test. A blank field must not implicitly
+  // reuse an existing secret with a new host, scheme, or port.
+  if (apiKey && !suppliedApiKey && input.baseUrl != null &&
+      new URL(baseUrl).origin !== new URL(validateBaseUrl(existing.baseUrl)).origin) {
+    throw new TranslationError("API_ORIGIN_CHANGED", "服务地址已更换，请重新填写该服务的 API Key");
+  }
   let model = validateModel(input.model ?? existing.model);
   if (clearingApiKey) {
     // Clearing credentials must never deadlock on a previously contaminated public field.

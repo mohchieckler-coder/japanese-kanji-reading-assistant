@@ -77,6 +77,92 @@ class LocalCompatibleApi(BaseHTTPRequestHandler):
         self.wfile.write(response)
 
 
+def verify_target_language_state(context, extension_id):
+    """Compare the same draft/save/reopen flow with real MV3 storage and local API."""
+    stage = os.environ.get("LANGUAGE_STATE_STAGE", "after")
+    artifacts = ROOT / "artifacts" / "language-state" / stage
+    artifacts.mkdir(parents=True, exist_ok=True)
+    options_url = f"chrome-extension://{extension_id}/options.html#language"
+    options = context.new_page()
+    options.set_viewport_size({"width": 1280, "height": 800})
+    options.goto(options_url)
+    options.locator("#loading-state").wait_for(state="hidden")
+
+    def switch_ui(locale):
+        options.locator("#ui-language").select_option(locale)
+        options.wait_for_function(
+            "locale => document.documentElement.lang === locale && !document.querySelector('#ui-language').disabled",
+            arg=locale,
+        )
+
+    def snapshot():
+        dashboard = options.evaluate(
+            "() => chrome.runtime.sendMessage({ type: 'GET_TRANSLATION_DASHBOARD' })"
+        )
+        pending = options.locator("#language-pending")
+        return {
+            "ui": options.locator("html").get_attribute("lang"),
+            "selected": options.locator("#target-language").input_value(),
+            "persisted": dashboard["settings"]["targetLanguage"],
+            "activeLabel": options.locator('[data-i18n="language.current"]').inner_text(),
+            "active": options.locator("#language-preview-value").inner_text(),
+            "pending": options.locator("#language-pending-value").inner_text()
+            if pending.count() and pending.is_visible() else None,
+        }
+
+    def translate_with_saved_target():
+        response = options.evaluate(
+            """() => chrome.runtime.sendMessage({
+              type: 'TRANSLATE_TEXT', text: '日本語の新聞を読みます。', selectionType: 'sentence'
+            })"""
+        )
+        assert response.get("ok") is True, response
+        return API_REQUESTS[-1]["body"]["messages"][0]["content"]
+
+    switch_ui("zh-CN")
+    initial = snapshot()
+    assert initial["persisted"] == "en", initial
+    options.locator("#target-language").select_option("ko")
+    draft = snapshot()
+    options.screenshot(path=str(artifacts / "pending.png"), full_page=True)
+    before_prompt = translate_with_saved_target()
+
+    options.locator("#save-language").click()
+    options.get_by_text("翻译目标语言已切换为韩语", exact=True).wait_for()
+    saved = snapshot()
+    options.close()
+    options = context.new_page()
+    options.set_viewport_size({"width": 1280, "height": 800})
+    options.goto(options_url)
+    options.locator("#loading-state").wait_for(state="hidden")
+    reopened = snapshot()
+    options.screenshot(path=str(artifacts / "saved.png"), full_page=True)
+
+    localized = []
+    for locale in ["en", "ja", "ko", "zh-CN"]:
+        switch_ui(locale)
+        localized.append(snapshot())
+    after_prompt = translate_with_saved_target()
+    checks = {
+        "unsaved_keeps_active_english": draft["active"] == "英语" and draft["persisted"] == "en",
+        "unsaved_is_explicit": draft["activeLabel"] == "已生效" and draft["pending"] == "韩语",
+        "save_applies_korean": saved["active"] == "韩语" and saved["persisted"] == "ko" and saved["pending"] is None,
+        "reopen_keeps_korean": reopened["selected"] == "ko" and reopened["active"] == "韩语",
+        "ui_language_keeps_saved_target": all(item["persisted"] == "ko" and item["selected"] == "ko" for item in localized),
+        "request_before_save_uses_english": "English" in before_prompt and "Korean" not in before_prompt,
+        "request_after_save_uses_korean": "Korean" in after_prompt and "English" not in after_prompt,
+    }
+    report = {
+        "stage": stage, "initial": initial, "draft": draft, "saved": saved,
+        "reopened": reopened, "localized": localized, "checks": checks,
+        "requestBeforeSave": before_prompt, "requestAfterSave": after_prompt,
+    }
+    (artifacts / "result.json").write_text(json.dumps(report, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    options.close()
+    print("Target-language state checks:", checks)
+    assert all(checks.values()), {name: passed for name, passed in checks.items() if not passed}
+
+
 def run_browser(base_url, extension_path):
     with tempfile.TemporaryDirectory(prefix="jp-furigana-extension-") as profile:
         with sync_playwright() as playwright:
@@ -105,7 +191,7 @@ def run_browser(base_url, extension_path):
                 worker.on("close", lambda: worker_errors.append("service worker closed"))
                 worker.on("console", lambda message: worker_console.append(f"{message.type}: {message.text}"))
                 manifest = worker.evaluate("chrome.runtime.getManifest()")
-                assert manifest.get("version") == "2.6.0", manifest
+                assert manifest.get("version") == "2.7.0", manifest
                 options = context.new_page()
                 page_errors = []
                 console_errors = []
@@ -163,7 +249,7 @@ def run_browser(base_url, extension_path):
                 options.locator("#section-api").wait_for(state="visible")
                 options.get_by_text("API 已配置", exact=True).wait_for()
                 options.locator("#ui-language").select_option("ko")
-                options.get_by_text("인터페이스 언어를 한국어(으)로 변경했습니다", exact=True).wait_for()
+                options.get_by_text("인터페이스 언어를 한국어로 변경했습니다", exact=True).wait_for()
                 options.reload()
                 options.locator("#section-api").wait_for(state="visible")
                 assert options.locator("html").get_attribute("lang") == "ko"
@@ -180,6 +266,11 @@ def run_browser(base_url, extension_path):
                 assert target_tab_id, "Could not find the local Japanese page tab"
                 options.evaluate(
                     """async (tabId) => {
+                      const {settings} = await chrome.runtime.sendMessage({type:'GET_TRANSLATION_DASHBOARD'});
+                      await chrome.scripting.executeScript({
+                        target: {tabId}, args: [settings.uiLanguage],
+                        func: locale => { globalThis.__JP_UI_LANGUAGE__ = locale; }
+                      });
                       await chrome.scripting.executeScript({ target: { tabId }, files: ['content.js'] });
                     }""",
                     target_tab_id,
@@ -200,9 +291,9 @@ def run_browser(base_url, extension_path):
                     target_tab_id,
                 )
                 assert controller_versions == {
-                    "translation": "2.6.0",
-                    "loanword": "2.6.0",
-                    "furigana": "2.6.0",
+                    "translation": "2.7.0",
+                    "loanword": "2.7.0",
+                    "furigana": "2.7.0",
                 }, controller_versions
                 foreign_name_annotations = target.eval_on_selector_all(
                     "#foreign-names ruby[data-jp-furigana]",
@@ -326,6 +417,7 @@ def run_browser(base_url, extension_path):
                               return controller ? {
                                 text: controller.lastSelection?.text || '',
                                 type: controller.lastSelection?.selectionType || '',
+                                label: controller.actionButton.textContent,
                                 actionVisible: !controller.actionButton.hidden
                               } : null;
                             }
@@ -340,6 +432,7 @@ def run_browser(base_url, extension_path):
                 assert selection_state == {
                     "text": "日本語の新聞を読みます。",
                     "type": "sentence",
+                    "label": "문장 번역",
                     "actionVisible": True,
                 }, selection_state
                 options.evaluate(
@@ -362,6 +455,7 @@ def run_browser(base_url, extension_path):
                               return {
                                 translation: controller.translation.textContent,
                                 usage: controller.usage.textContent,
+                                language: controller.targetValue.textContent,
                                 error: controller.status.hidden ? '' : controller.status.textContent
                               };
                             }
@@ -374,7 +468,8 @@ def run_browser(base_url, extension_path):
                         break
                     time.sleep(0.05)
                 assert translation_result["translation"] == "真实扩展译文", translation_result
-                assert "合计 13" in translation_result["usage"], translation_result
+                assert "합계 13" in translation_result["usage"], translation_result
+                assert translation_result["language"] == "영어", translation_result
                 expected_authorization = "Bearer " + "fake-local-integration-key"
                 assert API_REQUESTS and API_REQUESTS[-1]["authorization"] == expected_authorization
                 assert API_REQUESTS[-1]["body"]["messages"][-1]["content"] == "日本語の新聞を読みます。"
@@ -415,6 +510,16 @@ def run_browser(base_url, extension_path):
                 )
                 assert popup_dashboard["settings"]["uiLanguage"] == "ja", popup_dashboard
                 assert popup_dashboard["settings"]["targetLanguage"] == "en", popup_dashboard
+                # An already open result follows the new UI locale without translating twice.
+                card = popup.evaluate("""async tabId => (await chrome.scripting.executeScript({
+                    target: {tabId}, func: () => {
+                      const ui = globalThis.__japaneseSelectionTranslationController__;
+                      return [ui.host.lang, ui.copyButton.textContent, ui.targetValue.textContent,
+                              ui.translation.textContent, ui.card.hidden];
+                    }
+                }))[0].result""", target_tab_id)
+                assert card == ["ja", "訳文をコピー", "英語", "真实扩展译文", False], card
+                assert len(API_REQUESTS) == 1
                 options.close()
                 with context.expect_page(timeout=10_000) as opened_info:
                     popup.locator("#open-options").click()
@@ -433,6 +538,7 @@ def run_browser(base_url, extension_path):
                 assert opened_options.locator("html").get_attribute("lang") == "ja"
                 assert opened_options.locator("#ui-language").input_value() == "ja"
                 assert opened_options.locator("#target-language").input_value() == "en"
+                verify_target_language_state(context, extension_id)
                 print(
                     {
                         "extension_id": extension_id,

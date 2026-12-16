@@ -83,6 +83,17 @@ test("normalizes defaults and safely merges settings", () => {
   assert.equal(JSON.stringify(rotated).includes(oldKey), false);
 });
 
+test("a blank key never transfers a stored credential to another API origin", () => {
+  const existing = { baseUrl: "https://first.example.test/v1", apiKey: "local-test-only" };
+  for (const baseUrl of ["https://second.example.test/v1", "https://first.example.test:8443/v1"]) {
+    assertCode(() => mergeTranslationSettings(existing, { baseUrl, apiKey: " " }), "API_ORIGIN_CHANGED");
+    assert.equal(mergeTranslationSettings(existing, { baseUrl, apiKey: "new-test" }).apiKey, "new-test");
+    assert.equal(mergeTranslationSettings(existing, { baseUrl, clearApiKey: true }).apiKey, "");
+  }
+  const same = { baseUrl: "https://FIRST.example.test:443/v2" };
+  assert.equal(mergeTranslationSettings(existing, same).apiKey, existing.apiKey);
+});
+
 test("never exposes an API key in client settings", () => {
   const apiKey = ["sk", "project-super-secret-1234"].join("-");
   const safe = sanitizeSettingsForClient({

@@ -41,6 +41,7 @@ function sendRuntimeMessage(listener, message, sender = {
 test("background isolates credentials, calls a compatible API, and survives storage failures", async () => {
   const storage = {};
   const permissionChecks = [];
+  const notifications = [];
   const fetchCalls = [];
   const listeners = [];
   let releaseStorageProtection;
@@ -67,6 +68,14 @@ test("background isolates credentials, calls a compatible API, and survives stor
           assert.deepEqual(details, { accessLevel: "TRUSTED_CONTEXTS" });
           await storageProtectionGate;
         }
+      }
+    },
+    tabs: {
+      async query() { return [{id: 7}, {id: 8}]; },
+      async sendMessage(tabId, message) {
+        if (tabId === 8) throw new Error("Tab closed");
+        notifications.push(clone(message));
+        return new Promise(() => {}); // A suspended page never replies.
       }
     },
     permissions: {
@@ -160,6 +169,10 @@ test("background isolates credentials, calls a compatible API, and survives stor
   assert.equal(targetLanguageSave.ok, true);
   assert.equal(storage.translationSettings.uiLanguage, "ko");
   assert.equal(storage.translationSettings.targetLanguage, "en");
+  assert.deepEqual(notifications, [
+    { type: "SET_UI_LANGUAGE", uiLanguage: "zh-CN" },
+    { type: "SET_UI_LANGUAGE", uiLanguage: "ko" }
+  ]);
   assert.equal(storage.translationSettings.baseUrl, "https://api.example.test/v1");
   assert.equal(storage.translationSettings.model, "compatible-test-model");
   assert.equal(storage.translationSettings.apiKey, apiKey);

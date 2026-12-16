@@ -13,10 +13,10 @@ ROOT = Path(__file__).resolve().parents[1]
 DOCS_ROOT = ROOT / "docs"
 ARTIFACTS = ROOT / "artifacts"
 PUBLIC_BASE = "https://mohchieckler-coder.github.io/japanese-kanji-reading-assistant/"
-VERSION = "2.6.0"
+VERSION = "2.7.0"
 ARCHIVE_PREFIX = f"japanese-furigana-ai-{VERSION}"
 DOWNLOAD = DOCS_ROOT / "downloads" / f"{ARCHIVE_PREFIX}.zip"
-EXPECTED_DOWNLOAD_SHA256 = "D9F1D1D8F6A7B98AEC19DB91B562FA7A5B1589681CFB07C670C66C17AD755CD4"
+EXPECTED_DOWNLOAD_SHA256 = "434A37A63CCC8A17E7F8A295CEA35C0200F83CCC7F053C46D6191A5A78E95EAE"
 
 LOCALES = {
     "zh-CN": {
@@ -318,6 +318,8 @@ def assert_seo_metadata(page, locale, page_type):
     assert len(matching_nodes) == 1, f"{locale} {page_type}: missing JSON-LD type"
     assert matching_nodes[0]["url"] == expected_url
     assert matching_nodes[0]["inLanguage"] == locale
+    if page_type == "home":
+        assert matching_nodes[0]["softwareVersion"] == VERSION
 
 
 def assert_local_language_link_target(resolved_href, expected_path, name):
@@ -376,7 +378,11 @@ def assert_page_foundation(page, locale, page_type, actual_download_hash):
         actual_ids = {element_id for element_id in REQUIRED_HOME_IDS if page.locator(f"#{element_id}").count() == 1}
         assert actual_ids == REQUIRED_HOME_IDS, f"{locale}: missing required homepage sections {REQUIRED_HOME_IDS - actual_ids}"
         download_links = page.locator("a[download]")
-        assert download_links.count() >= 1, f"{locale}: homepage must expose a ZIP download link"
+        assert download_links.count() >= 2, f"{locale}: expected hero and installation downloads"
+        assert f"v{VERSION}" in page.locator(".download-product").inner_text()
+        assert VERSION in page.locator(".release-summary").inner_text()
+        assert page.locator(".update-guide code").all_text_contents() == ["manifest.json", "chrome://extensions"]
+        assert page.locator(".download-hash").evaluate("(el) => el.scrollWidth <= el.clientWidth + 1")
         for index in range(download_links.count()):
             link = download_links.nth(index)
             assert link.evaluate("(element) => new URL(element.href).href") == DOWNLOAD.as_uri()

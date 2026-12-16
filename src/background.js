@@ -193,6 +193,17 @@ function saveSettings(message) {
   });
 }
 
+// Send only the saved UI locale. Unactivated pages have no listener.
+async function notifyReadingPages(uiLanguage) {
+  if (!chrome.tabs?.query) return;
+  const tabs = await chrome.tabs.query({ discarded: false });
+  for (const { id } of tabs) {
+    if (!Number.isInteger(id)) continue;
+    // Frozen or closed tabs must not delay the successful save receipt.
+    void chrome.tabs.sendMessage(id, { type: "SET_UI_LANGUAGE", uiLanguage }).catch(() => {});
+  }
+}
+
 async function requireHostPermission(baseUrl) {
   if (typeof chrome.permissions?.contains !== "function") {
     throw new TranslationError("HOST_PERMISSION_REQUIRED", "扩展缺少翻译接口访问权限");
@@ -503,8 +514,14 @@ async function dispatchMessage(message, sender) {
   switch (message.type) {
     case "GET_TRANSLATION_DASHBOARD":
       return getDashboard();
-    case "SAVE_TRANSLATION_SETTINGS":
-      return saveSettings(message);
+    case "SAVE_TRANSLATION_SETTINGS": {
+      const dashboard = await saveSettings(message);
+      if (message.settings?.uiLanguage) {
+        // A closed tab must not turn a successful settings save into a failure.
+        await notifyReadingPages(dashboard.settings.uiLanguage).catch(() => {});
+      }
+      return dashboard;
+    }
     case "TRANSLATE_TEXT":
       return translateText(message, sender);
     case "TEST_TRANSLATION_CONNECTION":

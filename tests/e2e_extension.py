@@ -176,6 +176,10 @@ try:
                     return;
                   }}
                   if (message.type === 'OPEN_TRANSLATION_OPTIONS') {{
+                    if (window.__failOpenOptions) {{
+                      window.setTimeout(() => callback({{ ok:false }}), 0);
+                      return;
+                    }}
                     window.__translationOptionsOpened = true;
                     window.setTimeout(() => callback({{ ok: true, opened: true }}), 0);
                     return;
@@ -230,13 +234,13 @@ try:
             assert page.locator("ruby[data-jp-loanword-origin]").count() == 0
             assert page.locator("ruby[data-jp-furigana]").count() >= 6
             assert page.evaluate(
-                "window.__japaneseSelectionTranslationController__.buildVersion === '2.6.0'"
+                "window.__japaneseSelectionTranslationController__.buildVersion === '2.7.0'"
             )
             assert page.evaluate(
-                "window.__japaneseLoanwordOriginController__.buildVersion === '2.6.0'"
+                "window.__japaneseLoanwordOriginController__.buildVersion === '2.7.0'"
             )
             assert page.evaluate(
-                "window.__japaneseFuriganaAiController__.buildVersion === '2.6.0'"
+                "window.__japaneseFuriganaAiController__.buildVersion === '2.7.0'"
             )
         except Exception:
             status = send_message(page, "GET_FURIGANA_STATUS") if page.evaluate("Boolean(window.__runtimeMessageListeners?.length)") else None
@@ -1420,7 +1424,7 @@ try:
             }"""
         )
         assert translation_ui["translation"] == '<img src=x onerror="window.__translationXss=true">安全译文'
-        assert translation_ui["target"] == "zh-CN"
+        assert translation_ui["target"] == "简体中文"
         assert "合计 18" in translation_ui["usage"]
         assert translation_ui["imageCount"] == 0
         assert not translation_ui["xssTriggered"]
@@ -1473,6 +1477,11 @@ try:
         )
         assert "尚未配置翻译 API" in error_ui["message"]
         assert error_ui["button"] == "打开管理面板"
+        page.evaluate("window.__failOpenOptions = true")
+        page.evaluate("() => window.__japaneseSelectionTranslationController__.optionsButton.click()")
+        page.wait_for_function("window.__japaneseSelectionTranslationController__.status.textContent.includes('未能打开管理面板')")
+        assert page.evaluate("window.__japaneseSelectionTranslationController__.optionsButton.textContent") == "打开管理面板"
+        page.evaluate("window.__failOpenOptions = false")
         page.evaluate("() => window.__japaneseSelectionTranslationController__.optionsButton.click()")
         page.wait_for_function("() => Boolean(window.__translationOptionsOpened)")
 
@@ -1555,7 +1564,7 @@ try:
             };
             window.chrome = {
               runtime: {
-                  getManifest: () => ({ version: '2.6.0' }),
+                  getManifest: () => ({ version: '2.7.0' }),
                 sendMessage: async (message) => {
                   window.__popupMessages.push(structuredClone(message));
                   if (message.type === 'GET_TRANSLATION_DASHBOARD') {
@@ -1652,7 +1661,7 @@ try:
                 "configured_badge": "설정됨",
                 "translation": "번역 언어: 중국어(간체) · 모델: test-model",
                 "open": "번역 관리 패널 열기",
-                "saved": "인터페이스 언어를 한국어(으)로 변경했습니다",
+                "saved": "인터페이스 언어를 한국어로 변경했습니다",
                 "aria": "팝업 인터페이스 언어 선택",
             },
             {
@@ -1724,7 +1733,7 @@ try:
             )
 
         popup.locator("#ui-language").select_option("ko")
-        popup.get_by_text("인터페이스 언어를 한국어(으)로 변경했습니다", exact=True).wait_for()
+        popup.get_by_text("인터페이스 언어를 한국어로 변경했습니다", exact=True).wait_for()
         popup.get_by_role("button", name="읽기 및 선택 번역 활성화").click()
         popup.get_by_text("현재 페이지의 8곳에 읽기를 표시했습니다.", exact=True).wait_for()
         assert popup.get_by_role("button", name="읽기 제거(선택 번역은 유지)").is_enabled()
@@ -1790,7 +1799,7 @@ try:
         stale_popup.goto(f"{base_url}/dist/popup.html")
         stale_popup.wait_for_load_state("networkidle")
         stale_popup.get_by_text(
-            "Chrome은 아직 이전 버전 1.1.0을 실행 중이지만 디스크 파일은 2.6.0(으)로 업데이트되었습니다.",
+            "Chrome은 아직 이전 버전 1.1.0을 실행 중이지만 디스크 파일은 2.7.0(으)로 업데이트되었습니다.",
             exact=True,
         ).wait_for()
         stale_popup.get_by_text(
@@ -1816,7 +1825,7 @@ try:
             window.__delayedSettings = { targetLanguage: 'en', uiLanguage: 'zh-CN' };
             window.chrome = {
               runtime: {
-                  getManifest: () => ({ version: '2.6.0' }),
+                  getManifest: () => ({ version: '2.7.0' }),
                 sendMessage: async (message) => {
                   if (message.type === 'GET_TRANSLATION_DASHBOARD') {
                     return await new Promise((resolve) => {
@@ -1954,32 +1963,65 @@ try:
                   window.__optionsMessages.push(structuredClone(message));
                   const finish = (value) => window.setTimeout(() => callback(value), 0);
                   if (message.type === 'GET_TRANSLATION_DASHBOARD') {
+                    if (window.__failUsageRefresh) {
+                      window.__failUsageRefresh = false;
+                      finish({ ok: false, error: 'Mock usage refresh failed' });
+                      return;
+                    }
                     finish({ ok: true, ...structuredClone(window.__dashboard) });
                     return;
                   }
                   if (message.type === 'SAVE_TRANSLATION_SETTINGS') {
                     const changes = message.settings || {};
-                    if (changes.baseUrl) window.__dashboard.settings.baseUrl = changes.baseUrl;
-                    if (changes.model) window.__dashboard.settings.model = changes.model;
-                    if (changes.targetLanguage) window.__dashboard.settings.targetLanguage = changes.targetLanguage;
-                    if (changes.uiLanguage) window.__dashboard.settings.uiLanguage = changes.uiLanguage;
-                    localStorage.setItem('translationSettingsMock', JSON.stringify({
-                      targetLanguage: window.__dashboard.settings.targetLanguage,
-                      uiLanguage: window.__dashboard.settings.uiLanguage
-                    }));
-                    if (changes.apiKey) {
-                      window.__dashboard.settings.hasApiKey = true;
-                      window.__dashboard.settings.apiKeyHint = '••••-key';
+                    const completeSave = () => {
+                      if (changes.baseUrl) window.__dashboard.settings.baseUrl = changes.baseUrl;
+                      if (changes.model) window.__dashboard.settings.model = changes.model;
+                      if (changes.targetLanguage) window.__dashboard.settings.targetLanguage = changes.targetLanguage;
+                      if (changes.uiLanguage) window.__dashboard.settings.uiLanguage = changes.uiLanguage;
+                      localStorage.setItem('translationSettingsMock', JSON.stringify({
+                        targetLanguage: window.__dashboard.settings.targetLanguage,
+                        uiLanguage: window.__dashboard.settings.uiLanguage
+                      }));
+                      if (changes.apiKey) {
+                        window.__dashboard.settings.hasApiKey = true;
+                        window.__dashboard.settings.apiKeyHint = '••••-key';
+                      }
+                      if (message.clearApiKey || changes.clearApiKey) {
+                        window.__dashboard.settings.hasApiKey = false;
+                        window.__dashboard.settings.apiKeyHint = '';
+                      }
+                      finish({ ok: true, ...structuredClone(window.__dashboard) });
+                    };
+                    if (changes.targetLanguage && Object.keys(changes).length === 1 && window.__holdTargetSave) {
+                      window.__completeTargetSave = (fail = false) => {
+                        delete window.__completeTargetSave;
+                        if (fail) {
+                          finish({ ok: false, error: 'Mock target language save failed' });
+                        } else {
+                          completeSave();
+                        }
+                      };
+                      return;
                     }
-                    if (message.clearApiKey || changes.clearApiKey) {
-                      window.__dashboard.settings.hasApiKey = false;
-                      window.__dashboard.settings.apiKeyHint = '';
-                    }
-                    finish({ ok: true, ...structuredClone(window.__dashboard) });
+                    completeSave();
                     return;
                   }
                   if (message.type === 'TEST_TRANSLATION_CONNECTION') {
-                    finish({ ok: true, translation: '你好', usage: { totalTokens: 3 } });
+                    const targetLanguage = message.settings.targetLanguage ?? window.__dashboard.settings.targetLanguage;
+                    const usage = { inputTokens: 2, outputTokens: 1, totalTokens: 3 };
+                    if (window.__failUsageSave) {
+                      window.__failUsageSave = false;
+                      finish({ ok: true, translation: '你好', targetLanguage, usage, usageSaved: false });
+                      return;
+                    }
+                    window.__dashboard.usageRecords.unshift({
+                      timestamp: '2026-08-20T03:01:00.000Z',
+                      operation: 'connection-test', targetLanguage, usage
+                    });
+                    window.__dashboard.summary.requests += 1;
+                    for (const key of Object.keys(usage)) window.__dashboard.summary[key] += usage[key];
+                    window.__dashboard.usageSummary = structuredClone(window.__dashboard.summary);
+                    finish({ ok: true, translation: '你好', targetLanguage, usage, usageSaved: true });
                     return;
                   }
                   if (message.type === 'DELETE_TRANSLATION_HISTORY_ITEM') {
@@ -2065,7 +2107,7 @@ try:
                 "sidebar_aria": "관리 패널 탐색",
                 "summary_aria": "Token 요약",
                 "show_key": "표시",
-                "toast": "인터페이스 언어를 한국어(으)로 변경했습니다",
+                "toast": "인터페이스 언어를 한국어로 변경했습니다",
             },
             {
                 "locale": "zh-CN",
@@ -2090,6 +2132,11 @@ try:
             assert options.locator(".sidebar").get_attribute("aria-label") == expected["sidebar_aria"]
             assert options.locator(".metric-grid").get_attribute("aria-label") == expected["summary_aria"]
             assert options.locator("#toggle-key-visibility").inner_text() == expected["show_key"]
+            expected_target = {
+                "en": "Simplified Chinese", "ja": "簡体字中国語",
+                "ko": "중국어(간체)", "zh-CN": "简体中文",
+            }[expected["locale"]]
+            assert expected_target in options.locator(".history-target").text_content()
             if expected["locale"] == "en":
                 assert options.locator("#connection-status").inner_text() == "Setup incomplete"
                 assert options.locator("#api-key-hint").inner_text() == "No key configured"
@@ -2168,15 +2215,96 @@ try:
         popup.close()
 
         options.get_by_role("button", name="翻译目标语言").click()
+        assert options.locator("#language-pending").is_hidden()
         options.locator("#target-language").select_option("ja")
+        assert options.locator("#language-preview-value").inner_text() == "简体中文", (
+            "Choosing an unsaved target must keep the previously saved language active"
+        )
+        assert options.locator("#language-pending").is_visible()
+        assert options.locator("#language-pending-value").inner_text() == "日语"
+        options.locator("#target-language").select_option("zh-CN")
+        assert options.locator("#language-pending").is_hidden()
+        options.locator("#target-language").select_option("ja")
+
+        # Interface changes relabel the saved and draft values without saving the
+        # target or discarding API fields that belong to a separate form.
+        options.locator('.nav-item[data-section="api"]').click()
+        options.locator("#base-url").fill("https://target-draft.example.test/v1")
+        options.locator("#model").fill("target-draft-model")
+        options.locator("#api-key").fill("fake-target-draft-key")
+        options.locator('.nav-item[data-section="language"]').click()
+        for locale, saved_name, draft_name, active_label, pending_label in (
+            ("en", "Simplified Chinese", "Japanese", "Active", "Unsaved"),
+            ("ja", "簡体字中国語", "日本語", "適用中", "未保存"),
+            ("ko", "중국어(간체)", "일본어", "적용 중", "저장 전"),
+            ("zh-CN", "简体中文", "日语", "已生效", "待保存"),
+        ):
+            options.locator("#ui-language").select_option(locale)
+            options.wait_for_function("!document.querySelector('#ui-language').disabled")
+            assert options.locator("#target-language").input_value() == "ja"
+            assert options.locator("#language-preview-value").inner_text() == saved_name
+            assert options.locator("#language-pending-value").inner_text() == draft_name
+            assert active_label in options.locator('[data-i18n="language.current"]').inner_text()
+            assert pending_label in options.locator('[data-i18n="language.pending"]').inner_text()
+            assert options.locator("#language-pending").is_visible()
+            assert options.locator("#base-url").input_value() == "https://target-draft.example.test/v1"
+            assert options.locator("#model").input_value() == "target-draft-model"
+            assert options.locator("#api-key").input_value() == "fake-target-draft-key"
+            ui_message = options.evaluate(
+                "window.__optionsMessages.filter((message) => message.type === 'SAVE_TRANSLATION_SETTINGS').at(-1)"
+            )
+            assert ui_message["settings"] == {"uiLanguage": locale}
+
+        # A delayed failure must not advertise the draft as active or persist it.
+        options.evaluate("window.__holdTargetSave = true")
         options.locator("#save-language").click()
-        options.get_by_text("翻译目标语言已切换为日语", exact=True).wait_for()
-        options.locator("#ui-language").select_option("ko")
-        latest_toast = options.locator("#toast-region .toast").last
-        latest_toast.wait_for()
-        assert latest_toast.inner_text() == "인터페이스 언어를 한국어(으)로 변경했습니다"
+        options.wait_for_function("typeof window.__completeTargetSave === 'function'")
+        assert options.locator("#target-language").is_disabled()
+        assert options.locator("#save-language").is_disabled()
+        assert options.locator("#language-preview-value").inner_text() == "简体中文"
+        options.evaluate("window.__completeTargetSave(true)")
+        options.get_by_text("Mock target language save failed", exact=True).wait_for()
+        options.wait_for_function("!document.querySelector('#target-language').disabled")
+        assert options.locator("#save-language").is_enabled()
         assert options.locator("#target-language").input_value() == "ja"
+        assert options.locator("#language-preview-value").inner_text() == "简体中文"
+        assert options.locator("#language-pending").is_visible()
+        assert options.locator("#language-pending-value").inner_text() == "日语"
+        options.reload()
+        options.wait_for_load_state("networkidle")
+        options.locator("#section-language").wait_for(state="visible")
+        assert options.locator("#target-language").input_value() == "zh-CN"
+        assert options.locator("#language-preview-value").inner_text() == "简体中文"
+        assert options.locator("#language-pending").is_hidden()
+
+        # A successful save changes the active language only after the response.
+        # An interface-language save during the wait must remain independent.
+        options.locator("#target-language").select_option("ja")
+        options.locator('.nav-item[data-section="api"]').click()
+        options.locator("#base-url").fill("https://target-draft.example.test/v1")
+        options.locator("#model").fill("target-draft-model")
+        options.locator("#api-key").fill("fake-target-draft-key")
+        options.locator('.nav-item[data-section="language"]').click()
+        options.evaluate("window.__holdTargetSave = true")
+        options.locator("#save-language").click()
+        options.wait_for_function("typeof window.__completeTargetSave === 'function'")
+        assert options.locator("#target-language").is_disabled()
+        assert options.locator("#language-preview-value").inner_text() == "简体中文"
+        options.locator("#ui-language").select_option("ko")
+        options.wait_for_function("!document.querySelector('#ui-language').disabled")
+        assert options.locator("#target-language").is_disabled()
+        assert options.locator("#target-language").input_value() == "ja"
+        assert options.locator("#language-preview-value").inner_text() == "중국어(간체)"
+        assert options.locator("#language-pending-value").inner_text() == "일본어"
+        options.evaluate("window.__completeTargetSave()")
+        options.get_by_text("번역 대상 언어를 일본어로 변경했습니다", exact=True).wait_for()
+        options.wait_for_function("!document.querySelector('#target-language').disabled")
+        assert options.locator("#save-language").is_enabled()
         assert options.locator("#language-preview-value").inner_text() == "일본어"
+        assert options.locator("#language-pending").is_hidden()
+        assert options.locator("#base-url").input_value() == "https://target-draft.example.test/v1"
+        assert options.locator("#model").input_value() == "target-draft-model"
+        assert options.locator("#api-key").input_value() == "fake-target-draft-key"
         options.reload()
         options.wait_for_load_state("networkidle")
         options.locator("#section-language").wait_for(state="visible")
@@ -2184,6 +2312,7 @@ try:
         assert options.locator("#ui-language").input_value() == "ko"
         assert options.locator("#target-language").input_value() == "ja"
         assert options.locator("#language-preview-value").inner_text() == "일본어"
+        assert options.locator("#language-pending").is_hidden()
         options.locator("#ui-language").select_option("zh-CN")
         options.get_by_text("界面语言已切换为中文", exact=True).wait_for()
         options.locator("#target-language").select_option("zh-CN")
@@ -2206,6 +2335,9 @@ try:
         assert usage_row.locator("td").all_inner_texts()[1:] == ["1", "12", "6", "18"]
         options.screenshot(path=str(ARTIFACTS / "translation-options.png"), full_page=True)
 
+        # A connection action must not submit or reset a pending translation target.
+        options.locator('.nav-item[data-section="language"]').click()
+        options.locator("#target-language").select_option("zh-TW")
         options.get_by_role("button", name="API 配置").click()
         options.locator("#base-url").fill("http://localhost:11434/v1/")
         options.locator("#model").fill("local-test-model")
@@ -2220,9 +2352,21 @@ try:
         )
         assert saved_message["settings"]["baseUrl"] == "http://localhost:11434/v1"
         assert saved_message["settings"]["apiKey"] == "fake-dashboard-key"
+        assert "targetLanguage" not in saved_message["settings"], "API save committed a target draft"
+        assert options.evaluate("window.__dashboard.settings.targetLanguage") == "zh-CN"
+        assert options.locator("#target-language").input_value() == "zh-TW"
+        assert options.locator("#language-preview-value").text_content() == "简体中文"
+        assert options.locator("#language-pending-value").text_content() == "繁体中文"
+        assert not options.locator("#language-pending").evaluate("row => row.hidden")
 
         options.locator("#base-url").fill("https://api.example.test/v1")
         options.locator("#model").fill("current-form-model")
+        before_change = options.evaluate("() => [__permissionRequests.length, __optionsMessages.length]")
+        for action in ["#save-api", "#test-connection"]:
+            options.locator(action).click()
+            options.wait_for_function("id => !document.querySelector(id).disabled", arg=action)
+            assert "原密钥不会自动沿用" in options.locator("#toast-region .toast").last.inner_text()
+            assert options.evaluate("() => [__permissionRequests.length, __optionsMessages.length]") == before_change
         options.locator("#api-key").fill("second-fake-key")
         options.locator("#test-connection").click()
         options.get_by_text("连接成功，翻译服务可以正常使用", exact=True).wait_for()
@@ -2232,12 +2376,38 @@ try:
         assert tested_message["settings"] == {
             "baseUrl": "https://api.example.test/v1",
             "model": "current-form-model",
-            "targetLanguage": "zh-CN",
             "apiKey": "second-fake-key",
         }
+        assert options.evaluate("window.__dashboard.usageRecords[0].targetLanguage") == "zh-CN"
         assert options.evaluate("window.__permissionRequests.at(-1).origins[0]") == "https://api.example.test/*"
         assert options.evaluate("window.__permissionRemovals.at(-1).origins[0]") == "https://api.example.test/*"
         assert not options.evaluate("window.__grantedOrigins.has('https://api.example.test/*')")
+
+        options.get_by_role("button", name="Token 消耗").click()
+        assert options.locator("#metric-total").inner_text() == "21"
+        assert options.locator("#metric-requests").inner_text() == "2"
+        assert usage_row.locator("td").all_inner_texts()[1:] == ["2", "14", "7", "21"]
+        assert options.locator("#history-list .history-item").count() == 1
+        options.get_by_role("button", name="API 配置").click()
+        assert options.locator("#base-url").input_value() == "https://api.example.test/v1"
+        assert options.locator("#model").input_value() == "current-form-model"
+        assert options.locator("#api-key").input_value() == "second-fake-key"
+        assert options.locator("#target-language").input_value() == "zh-TW"
+
+        # Report successful connections separately from usage persistence and refresh failures.
+        for failure, warning_key in (
+            ("__failUsageSave", "toast.usageNotSaved"),
+            ("__failUsageRefresh", "toast.usageRefreshFailed"),
+        ):
+            options.evaluate("flag => { window[flag] = true; }", failure)
+            options.locator("#test-connection").click()
+            options.wait_for_function("!document.querySelector('#test-connection').disabled")
+            warning = options.evaluate("key => window.JP_TRANSLATION_I18N.translate('zh-CN', key)", warning_key)
+            assert warning != warning_key
+            assert options.locator("#toast-region .toast").last.inner_text() == warning
+            assert options.locator("#metric-total").text_content() == "21"
+            assert options.locator("#api-key").input_value() == "second-fake-key"
+            assert options.locator("#target-language").input_value() == "zh-TW"
 
         options.locator("#base-url").fill("https://unsaved.example.test/v1")
         options.get_by_role("button", name="目标语言").click()
@@ -2249,6 +2419,7 @@ try:
         )
         assert language_message["settings"] == {"targetLanguage": "en"}
 
+        options.locator("#target-language").select_option("ko")
         options.get_by_role("button", name="API 配置").click()
         permission_counts_before_clear = options.evaluate(
             "() => [window.__permissionRequests.length, window.__permissionRemovals.length]"
@@ -2261,19 +2432,50 @@ try:
         )
         assert clear_message.get("clearApiKey") is True
         assert clear_message["settings"].get("clearApiKey") is True
+        assert options.locator("#api-key").input_value() == ""
+        assert options.locator("#target-language").input_value() == "ko"
+        assert options.locator("#base-url").input_value() == "http://remote.example.test/v1"
+        assert options.locator("#model").input_value() == "current-form-model"
         assert options.evaluate(
             "() => [window.__permissionRequests.length, window.__permissionRemovals.length]"
         ) == permission_counts_before_clear
 
+        options.locator("#api-key").fill("fake-local-unsaved-key")
+
+        def assert_drafts_preserved():
+            assert options.locator("#base-url").input_value() == "http://remote.example.test/v1"
+            assert options.locator("#model").input_value() == "current-form-model"
+            assert options.locator("#api-key").input_value() == "fake-local-unsaved-key"
+            assert options.locator("#target-language").input_value() == "ko"
+            assert options.locator("#language-preview-value").text_content() == "英语"
+            assert options.locator("#language-pending-value").text_content() == "韩语"
+            assert not options.locator("#language-pending").evaluate("row => row.hidden")
+            assert options.evaluate("window.__dashboard.settings.targetLanguage") == "en"
+
+        # A legacy record appears in storage after the panel opened.
+        options.evaluate("""window.__dashboard.history.push({
+            id: 'legacy', sourceText: '旧記録', translatedText: '旧记录', pageTitle: 'Daily Brief'
+        })""")
         options.get_by_role("button", name="翻译历史").click()
-        options.locator("#history-list [data-history-id]").click()
+        assert "简体中文" in options.locator(".history-target").inner_text()
+        options.locator('[data-history-id="history-1"]').click()
         options.get_by_text("翻译记录已删除", exact=True).wait_for()
+        assert_drafts_preserved()
+        assert options.locator("#history-list .history-item").count() == 1
+        assert options.locator(".history-target").count() == 0
+        options.locator("#history-search").fill("dAILY bRIEF")
+        assert options.locator('[data-history-id="legacy"]').is_visible()
+        options.locator("#history-search").fill("")
+        options.locator("#clear-history").click()
+        options.get_by_text("翻译历史已清空", exact=True).wait_for()
         assert "0 条记录" in options.locator("#history-count").inner_text()
+        assert_drafts_preserved()
 
         options.get_by_role("button", name="Token 消耗").click()
         options.locator("#clear-usage").click()
         options.get_by_text("Token 消耗统计已清空", exact=True).wait_for()
         assert options.locator("#metric-total").inner_text() == "0"
+        assert_drafts_preserved()
         assert not options_errors, f"Options console errors: {options_errors}"
         options.close()
         browser.close()

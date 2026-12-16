@@ -559,6 +559,28 @@ input:invalid:not(:placeholder-shown) {
   font-size: 20px;
 }
 
+.language-state-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 4px 12px;
+}
+
+.language-state-row strong {
+  margin-top: 0;
+}
+
+.language-pending {
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px solid #cce4df;
+}
+
+.language-pending strong {
+  color: #80551c;
+}
+
 .history-card {
   padding: 20px;
 }

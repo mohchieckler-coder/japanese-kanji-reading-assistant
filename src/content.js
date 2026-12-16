@@ -1,4 +1,5 @@
 import kuromoji from "kuromoji";
+import "./options-i18n.js";
 import { buildAnnotationSegments, containsKanji } from "./core.mjs";
 import {
   FOREIGN_PERSON_NAMES,
@@ -29,6 +30,18 @@ const LOANWORD_POPOVER_ID = "jp-loanword-origin-popover";
 const LOANWORD_COLLAPSE_CHARACTER_LIMIT = 12;
 const CONTENT_BUILD_VERSION = "__EXTENSION_VERSION__";
 const MAX_TRANSLATION_CHARACTERS = 12000;
+// This script runs in the extension's isolated world. Never read settings or
+// credentials here. The popup supplies one locale and the worker sends changes.
+const i18n = globalThis.JP_TRANSLATION_I18N;
+let locale = i18n.normalizeLocale(globalThis.__JP_UI_LANGUAGE__);
+delete globalThis.__JP_UI_LANGUAGE__;
+const t = (key, params) => i18n.translate(locale, key, params);
+const number = value => value.toLocaleString(locale);
+function localTarget(value) {
+  const key = "target." + value;
+  const label = t(key);
+  return label === key ? value : label;
+}
 const SKIPPED_SELECTOR = [
   "script",
   "style",
@@ -245,16 +258,6 @@ function classifySelection(text) {
   return "word";
 }
 
-function selectionTypeLabel(selectionType) {
-  if (selectionType === "paragraph") {
-    return "段落";
-  }
-  if (selectionType === "sentence") {
-    return "句子";
-  }
-  return "词语";
-}
-
 function getUsableRangeRect(range) {
   const rects = Array.from(range.getClientRects());
   const rect = [...rects].reverse().find((item) => item.width > 0 || item.height > 0)
@@ -337,7 +340,7 @@ function getTranslationPayload(response) {
     const error = new Error(
       typeof errorValue === "string"
         ? errorValue
-        : errorValue?.message || response?.message || "翻译服务没有返回有效结果。"
+        : errorValue?.message || response?.message || t("selection.failed")
     );
     error.code = errorValue?.code || response?.code || payload?.code || "TRANSLATION_FAILED";
     throw error;
@@ -349,7 +352,7 @@ function getTranslationPayload(response) {
     ?? payload?.text
     ?? payload?.content;
   if (typeof translation !== "string" || !translation.trim()) {
-    const error = new Error("翻译服务没有返回译文，请重试。");
+    const error = new Error(t("selection.failed"));
     error.code = "EMPTY_TRANSLATION";
     throw error;
   }
@@ -359,50 +362,36 @@ function getTranslationPayload(response) {
       ?? payload?.target_language
       ?? payload?.target
       ?? response?.targetLanguage
-      ?? "目标语言",
+      ?? "",
+    historySaved: payload?.historySaved,
+    usageSaved: payload?.usageSaved,
     selectionType: payload?.selectionType,
     usage: normalizeTokenUsage(payload)
   };
 }
 
-function sanitizeTranslationErrorMessage(value) {
-  return String(value || "")
-    .replace(/\b(?:sk|key)-[A-Za-z0-9_-]{8,}\b/giu, "[已隐藏]")
-    .replace(/Bearer\s+[A-Za-z0-9._~+\/-]{8,}/giu, "Bearer [已隐藏]")
-    .slice(0, 240);
-}
-
+// Return catalog keys, never raw service responses or credentials.
 function describeTranslationError(error) {
   const code = String(error?.code || "").toUpperCase();
-  const message = sanitizeTranslationErrorMessage(error?.message || error);
-  if (/CONFIG_REQUIRED|API_KEY_MISSING|API_KEY_(?:NOT_)?CONFIGURED|NOT_CONFIGURED/u.test(code + message.toUpperCase())) {
-    return {
-      message: "尚未配置翻译 API。请打开管理面板填写 OpenAI 兼容 API Key、BaseURL 和模型。",
-      showOptions: true
-    };
+  const hint = code + " " + String(error?.message || "").slice(0, 240).toUpperCase();
+  if (/CONFIG_REQUIRED|API_KEY_MISSING|API_KEY_(?:NOT_)?CONFIGURED|NOT_CONFIGURED/u.test(hint)) {
+    return { key: "selection.missing", showOptions: true };
   }
-  if (/HOST_PERMISSION_REQUIRED|HOST_PERMISSION|PERMISSION_DENIED/u.test(code + message.toUpperCase())) {
-    return {
-      message: "当前 API BaseURL 尚未获得访问权限。请打开管理面板检查地址并完成授权。",
-      showOptions: true
-    };
+  if (/HOST_PERMISSION|PERMISSION_DENIED/u.test(hint)) {
+    return { key: "error.HOST_PERMISSION_REQUIRED", showOptions: true };
   }
-  if (/AUTHENTICATION_FAILED|API_ACCESS_DENIED|UNAUTHORIZED|FORBIDDEN|\b401\b|\b403\b/u.test(code + message.toUpperCase())) {
-    return {
-      message: "API 鉴权失败。请打开管理面板检查 API Key、BaseURL 和服务权限。",
-      showOptions: true
-    };
+  if (/AUTHENTICATION_FAILED|UNAUTHORIZED|HTTP_401|\b401\b/u.test(hint)) {
+    return { key: "selection.auth", showOptions: true };
   }
-  if (/EXTENSION CONTEXT INVALIDATED|RECEIVING END DOES NOT EXIST/u.test(message.toUpperCase())) {
-    return {
-      message: "扩展刚刚更新，请刷新当前网页后再试。",
-      showOptions: false
-    };
+  if (/API_ACCESS_DENIED|FORBIDDEN|HTTP_403|\b403\b/u.test(hint)) {
+    return { key: "error.API_ACCESS_DENIED", showOptions: true };
   }
-  return {
-    message: message ? `翻译失败：${message}` : "翻译失败，请稍后重试。",
-    showOptions: false
-  };
+  if (/EXTENSION CONTEXT INVALIDATED|RECEIVING END DOES NOT EXIST/u.test(hint)) {
+    return { key: "selection.refresh", retry: false };
+  }
+  if (/RATE_LIMITED|HTTP_429|\b429\b/u.test(hint)) return { key: "error.RATE_LIMITED" };
+  const key = "error." + code;
+  return { key: t(key) === key ? "selection.failed" : key };
 }
 
 class SelectionTranslationController {
@@ -433,6 +422,11 @@ class SelectionTranslationController {
 
   install() {
     this.ensureUi();
+    document.addEventListener("keydown", (event) => {
+      if (event.key === "Escape" && (!this.actionButton.hidden || !this.card.hidden)) {
+        this.hideAll();
+      }
+    }, true);
     document.addEventListener("mouseup", (event) => this.handleSelectionEvent(event), true);
     document.addEventListener("keyup", (event) => this.handleSelectionEvent(event), true);
     window.addEventListener("resize", () => this.keepUiInViewport(), { passive: true });
@@ -541,6 +535,7 @@ class SelectionTranslationController {
       .close:hover { background: #f2f4f7; }
       .status { margin: 0; color: #475467; }
       .status.error { color: #b42318; }
+      .status.warning { color: #854a0e; margin-bottom: 8px; }
       .target { display: flex; gap: 6px; margin-bottom: 8px; color: #667085; font-size: 12px; }
       .target strong { color: #344054; font-weight: 600; }
       .translation {
@@ -590,27 +585,22 @@ class SelectionTranslationController {
     actionButton.type = "button";
     actionButton.className = "action";
     actionButton.hidden = true;
-    actionButton.textContent = "翻译";
     actionButton.addEventListener("click", () => void this.translateLastSelection());
 
     const card = document.createElement("section");
     card.className = "card";
     card.hidden = true;
     card.setAttribute("role", "dialog");
-    card.setAttribute("aria-label", "划词翻译结果");
 
     const header = document.createElement("div");
     header.className = "header";
     const cardTitle = document.createElement("h2");
     cardTitle.className = "title";
-    cardTitle.textContent = "划词翻译";
     const typeBadge = document.createElement("span");
     typeBadge.className = "badge";
-    typeBadge.textContent = "词语";
     const closeButton = document.createElement("button");
     closeButton.type = "button";
     closeButton.className = "close";
-    closeButton.setAttribute("aria-label", "关闭翻译结果");
     closeButton.textContent = "×";
     closeButton.addEventListener("click", () => this.hideAll());
     header.append(cardTitle, typeBadge, closeButton);
@@ -623,7 +613,6 @@ class SelectionTranslationController {
     targetRow.className = "target";
     targetRow.hidden = true;
     const targetLabel = document.createElement("span");
-    targetLabel.textContent = "目标语言：";
     const targetValue = document.createElement("strong");
     targetRow.append(targetLabel, targetValue);
 
@@ -641,19 +630,16 @@ class SelectionTranslationController {
     const copyButton = document.createElement("button");
     copyButton.type = "button";
     copyButton.className = "control primary";
-    copyButton.textContent = "复制译文";
     copyButton.hidden = true;
     copyButton.addEventListener("click", () => void this.copyTranslation());
     const retryButton = document.createElement("button");
     retryButton.type = "button";
     retryButton.className = "control";
-    retryButton.textContent = "重试";
     retryButton.hidden = true;
     retryButton.addEventListener("click", () => void this.retry());
     const optionsButton = document.createElement("button");
     optionsButton.type = "button";
     optionsButton.className = "control";
-    optionsButton.textContent = "打开管理面板";
     optionsButton.hidden = true;
     optionsButton.addEventListener("click", () => void this.openOptions());
     controls.append(copyButton, retryButton, optionsButton);
@@ -684,6 +670,30 @@ class SelectionTranslationController {
     this.copyButton = copyButton;
     this.retryButton = retryButton;
     this.optionsButton = optionsButton;
+    this.closeButton = closeButton;
+    this.targetLabel = targetLabel;
+    this.renderLabels();
+  }
+
+  renderLabels() {
+    this.host.lang = locale;
+    this.cardTitle.textContent = t("selection.title");
+    this.card.setAttribute("aria-label", t("selection.title"));
+    this.closeButton.setAttribute("aria-label", t("selection.close"));
+    this.targetLabel.textContent = t("selection.target");
+    this.copyButton.textContent = t("selection.copy");
+    this.retryButton.textContent = t("popup.button.retry");
+    this.optionsButton.textContent = t("selection.open");
+    if (this.lastSelection) {
+      this.actionButton.textContent = t("selection.action." + this.lastSelection.selectionType);
+      this.typeBadge.textContent = t("selection." + this.lastSelection.selectionType);
+    }
+    if (!this.card.hidden) {
+      if (this.result) this.showResult(this.result);
+      else if (this.failure) this.showError(this.failure);
+      else this.showLoading();
+    }
+    this.keepUiInViewport();
   }
 
   isUiEvent(event) {
@@ -694,7 +704,7 @@ class SelectionTranslationController {
     if (this.isUiEvent(event)) {
       return;
     }
-    if (event.type === "keyup" && ["Shift", "Control", "Alt", "Meta"].includes(event.key)) {
+    if (event.type === "keyup" && ["Shift", "Control", "Alt", "Meta", "Escape"].includes(event.key)) {
       return;
     }
     clearTimeout(this.selectionTimer);
@@ -731,9 +741,10 @@ class SelectionTranslationController {
     }
 
     const selectionType = classifySelection(text);
+    this.requestId += 1;
     this.lastSelection = { text, selectionType };
     this.anchorRect = anchorRect;
-    this.actionButton.textContent = `翻译${selectionTypeLabel(selectionType)}`;
+    this.actionButton.textContent = t("selection.action." + selectionType);
     this.card.hidden = true;
     this.actionButton.hidden = false;
     this.positionElement(this.actionButton, anchorRect);
@@ -784,16 +795,14 @@ class SelectionTranslationController {
       pageUrl: location.href,
       pageTitle: document.title
     };
-    this.typeBadge.textContent = selectionTypeLabel(selected.selectionType);
-    this.cardTitle.textContent = "划词翻译";
+    this.typeBadge.textContent = t("selection." + selected.selectionType);
     this.card.hidden = false;
     this.positionElement(this.card);
 
     if (selected.text.length > MAX_TRANSLATION_CHARACTERS) {
-      this.showError(
-        `选中文本共 ${selected.text.length.toLocaleString()} 个字符，单次最多翻译 ${MAX_TRANSLATION_CHARACTERS.toLocaleString()} 个字符。`,
-        false
-      );
+      this.requestId += 1;
+      this.lastRequest = null;
+      this.showError({ key: "selection.limit", retry: false });
       return;
     }
     await this.runTranslation(this.lastRequest);
@@ -813,15 +822,17 @@ class SelectionTranslationController {
       if (currentRequestId !== this.requestId) {
         return;
       }
-      const description = describeTranslationError(error);
-      this.showError(description.message, description.showOptions);
+      this.showError(describeTranslationError(error));
     }
   }
 
   showLoading() {
+    this.failure = null;
+    this.result = null;
+    this.lastTranslation = "";
     this.status.hidden = false;
     this.status.className = "status spinner";
-    this.status.textContent = "正在翻译…";
+    this.status.textContent = t("selection.loading");
     this.targetRow.hidden = true;
     this.translation.hidden = true;
     this.translation.textContent = "";
@@ -834,46 +845,60 @@ class SelectionTranslationController {
   }
 
   showResult(result) {
+    this.result = result;
+    this.failure = null;
     this.lastTranslation = result.translation;
-    this.status.hidden = true;
-    this.status.className = "status";
-    this.targetValue.textContent = String(result.targetLanguage || "目标语言");
-    this.targetRow.hidden = false;
+    const warnings = [];
+    if (result.historySaved === false) warnings.push(t("selection.historyLost"));
+    if (result.usageSaved === false) warnings.push(t("selection.usageLost"));
+    this.status.hidden = warnings.length === 0;
+    this.status.className = "status warning";
+    this.status.textContent = warnings.join(" ");
+    this.targetValue.textContent = localTarget(result.targetLanguage);
+    this.targetRow.hidden = !result.targetLanguage;
+    this.translation.lang = result.targetLanguage;
     this.translation.textContent = result.translation;
     this.translation.hidden = false;
 
     const usageParts = [];
     if (result.usage.inputTokens !== null) {
-      usageParts.push(`输入 ${result.usage.inputTokens.toLocaleString()}`);
+      usageParts.push(t("selection.input", { count: number(result.usage.inputTokens) }));
     }
     if (result.usage.outputTokens !== null) {
-      usageParts.push(`输出 ${result.usage.outputTokens.toLocaleString()}`);
+      usageParts.push(t("selection.output", { count: number(result.usage.outputTokens) }));
     }
     if (result.usage.totalTokens !== null) {
-      usageParts.push(`合计 ${result.usage.totalTokens.toLocaleString()}`);
+      usageParts.push(t("selection.total", { count: number(result.usage.totalTokens) }));
     }
-    this.usage.textContent = usageParts.length ? `Token：${usageParts.join(" · ")}` : "Token：服务未返回消耗数据";
+    this.usage.textContent = usageParts.length
+      ? [t("selection.tokens"), ...usageParts].join(" · ")
+      : t("selection.noUsage");
     this.usage.hidden = false;
     this.copyButton.hidden = false;
     this.copyButton.disabled = false;
-    this.copyButton.textContent = "复制译文";
+    this.copyButton.textContent = t("selection.copy");
     this.retryButton.hidden = false;
     this.optionsButton.hidden = true;
     this.positionElement(this.card);
   }
 
-  showError(message, showOptions) {
+  showError(failure) {
+    this.result = null;
+    this.failure = failure;
     this.lastTranslation = "";
     this.status.hidden = false;
     this.status.className = "status error";
-    this.status.textContent = message;
+    this.status.textContent = t(failure.key, {
+      count: number(this.lastSelection.text.length), total: number(MAX_TRANSLATION_CHARACTERS)
+    });
     this.targetRow.hidden = true;
     this.translation.hidden = true;
     this.translation.textContent = "";
     this.usage.hidden = true;
     this.copyButton.hidden = true;
-    this.retryButton.hidden = false;
-    this.optionsButton.hidden = !showOptions;
+    this.retryButton.hidden = failure.retry === false;
+    this.optionsButton.hidden = !failure.showOptions;
+    this.optionsButton.textContent = t("selection.open");
     this.positionElement(this.card);
   }
 
@@ -913,34 +938,41 @@ class SelectionTranslationController {
     }
 
     if (copied) {
-      this.copyButton.textContent = "已复制";
+      this.copyButton.textContent = t("selection.copied");
       setTimeout(() => {
         if (this.copyButton) {
-          this.copyButton.textContent = "复制译文";
+          this.copyButton.textContent = t("selection.copy");
         }
       }, 1600);
     } else {
-      this.copyButton.textContent = "复制失败";
+      this.copyButton.textContent = t("selection.copyFailed");
     }
   }
 
   async openOptions() {
+    const requestId = this.requestId;
     this.optionsButton.disabled = true;
-    this.optionsButton.textContent = "正在打开…";
+    this.optionsButton.textContent = t("popup.button.opening");
     try {
-      await sendRuntimeMessage({ type: "OPEN_TRANSLATION_OPTIONS" });
-      this.optionsButton.textContent = "已打开管理面板";
+      const response = await sendRuntimeMessage({ type: "OPEN_TRANSLATION_OPTIONS" });
+      if (requestId !== this.requestId) return;
+      if (!response?.ok || !response.opened) {
+        this.showError({ key: "selection.openFailed", showOptions: true });
+        return;
+      }
+      this.optionsButton.textContent = t("selection.opened");
     } catch (error) {
-      this.status.hidden = false;
-      this.status.className = "status error";
-      this.status.textContent = describeTranslationError(error).message;
-      this.optionsButton.textContent = "打开管理面板";
+      if (requestId !== this.requestId) return;
+      const failure = describeTranslationError(error);
+      this.showError(failure.key === "selection.refresh"
+        ? failure : { key: "selection.openFailed", showOptions: true });
     } finally {
       this.optionsButton.disabled = false;
     }
   }
 
   hideAll() {
+    clearTimeout(this.selectionTimer);
     this.requestId += 1;
     this.actionButton.hidden = true;
     this.card.hidden = true;
@@ -1290,7 +1322,8 @@ class LoanwordOriginController {
       }
       this.startObserver();
       this.phase = "enabled";
-      this.showToast(`已标注 ${this.count} 处片假名外来语原词`, "success");
+      this.showToast(t(this.count ? "popup.loanword.status.enabled" : "popup.loanword.status.enabledEmpty",
+        { count: number(this.count) }), "success");
     } catch (error) {
       if (currentRun !== this.runId) {
         return this.getStatus();
@@ -1298,7 +1331,7 @@ class LoanwordOriginController {
       this.phase = "error";
       this.errorMessage = error instanceof Error ? error.message : String(error);
       this.removeStyle();
-      this.showToast(`外来语标注失败：${this.errorMessage}`, "error", 6000);
+      this.showToast(t("popup.loanword.status.error", { message: t("error.generic") }), "error", 6000);
       console.error("[日语汉字 AI 读音助手：外来语原词]", error);
     }
     return this.getStatus();
@@ -1331,7 +1364,7 @@ class LoanwordOriginController {
     this.count = 0;
     this.phase = "idle";
     this.errorMessage = "";
-    this.showToast("已移除外来语原词标注", "success");
+    this.showToast(t("popup.loanword.status.idle"), "success");
     return this.getStatus();
   }
 
@@ -1466,18 +1499,19 @@ class LoanwordOriginController {
     toggle.setAttribute("tabindex", "0");
     toggle.setAttribute("aria-expanded", "false");
     toggle.setAttribute("aria-controls", LOANWORD_POPOVER_ID);
-    const annotationLabel = match.entityKind ? "专名原文" : "外来语原词";
-    toggle.setAttribute("aria-label", `显示完整${annotationLabel}：${annotation}`);
-    toggle.title = `点击显示完整${annotationLabel}：${annotation}`;
+    const refreshLabel = () => {
+      const verb = toggle.getAttribute("aria-expanded") === "true" ? "hide" : "show";
+      const label = t("selection." + verb + (match.entityKind ? "Name" : "Origin"));
+      toggle.setAttribute("aria-label", label + " · " + annotation);
+      toggle.title = label + " · " + annotation;
+    };
+    toggle.__jpRefreshLabel = refreshLabel;
+    refreshLabel();
     toggle.textContent = annotation;
 
     const setExpanded = (expanded) => {
       toggle.setAttribute("aria-expanded", String(expanded));
-      toggle.setAttribute(
-        "aria-label",
-        expanded ? `收起${annotationLabel}：${annotation}` : `显示完整${annotationLabel}：${annotation}`
-      );
-      toggle.title = expanded ? `点击收起${annotationLabel}` : `点击显示完整${annotationLabel}：${annotation}`;
+      refreshLabel();
       if (expanded) {
         this.showLoanwordPopover(toggle, annotation);
       } else {
@@ -1750,6 +1784,7 @@ class LoanwordOriginController {
     }
     toast.style.background = kind === "error" ? "#b42318" : "#175cd3";
     toast.style.opacity = "1";
+    toast.lang = locale;
     toast.textContent = message;
 
     clearTimeout(toast.__jpLoanwordTimer);
@@ -1807,7 +1842,7 @@ class FuriganaController {
     const currentRun = ++this.runId;
     this.phase = "loading";
     this.errorMessage = "";
-    this.showToast("正在本地分析日语读音…", "loading", 0);
+    this.showToast(t("popup.status.loading"), "loading", 0);
     this.installStyle();
 
     try {
@@ -1820,7 +1855,8 @@ class FuriganaController {
       this.processRoot(document.body || document.documentElement, tokenizer);
       this.startObserver();
       this.phase = "enabled";
-      this.showToast(`已标注 ${this.count} 处汉字读音`, "success");
+      this.showToast(t(this.count ? "popup.status.enabled" : "popup.status.enabledEmpty",
+        { count: number(this.count) }), "success");
     } catch (error) {
       if (currentRun !== this.runId) {
         return;
@@ -1829,7 +1865,7 @@ class FuriganaController {
       this.tokenizerPromise = null;
       this.errorMessage = error instanceof Error ? error.message : String(error);
       this.removeStyle();
-      this.showToast(`标注失败：${this.errorMessage}`, "error", 6000);
+      this.showToast(t("popup.status.error", { message: t("error.generic") }), "error", 6000);
       console.error("[日语汉字 AI 读音助手]", error);
     }
   }
@@ -1857,7 +1893,7 @@ class FuriganaController {
     this.count = 0;
     this.phase = "idle";
     this.errorMessage = "";
-    this.showToast("已移除读音标注", "success");
+    this.showToast(t("popup.status.idle"), "success");
   }
 
   getTokenizer() {
@@ -2202,6 +2238,7 @@ class FuriganaController {
     }
     toast.style.background = kind === "error" ? "#b42318" : kind === "loading" ? "#344054" : "#067647";
     toast.style.opacity = "1";
+    toast.lang = locale;
     toast.textContent = message;
 
     clearTimeout(toast.__jpFuriganaTimer);
@@ -2215,7 +2252,18 @@ class FuriganaController {
 }
 
 if (globalThis[TRANSLATION_CONTROLLER_KEY]?.buildVersion !== CONTENT_BUILD_VERSION) {
-  globalThis[TRANSLATION_CONTROLLER_KEY] = new SelectionTranslationController();
+  const selection = new SelectionTranslationController();
+  globalThis[TRANSLATION_CONTROLLER_KEY] = selection;
+  chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
+    if (message?.type !== "SET_UI_LANGUAGE") return false;
+    locale = i18n.normalizeLocale(message.uiLanguage);
+    selection.renderLabels();
+    document.querySelectorAll("[data-jp-loanword-toggle]").forEach(toggle => {
+      toggle.__jpRefreshLabel?.();
+    });
+    sendResponse({ ok: true });
+    return false;
+  });
 }
 
 if (globalThis[LOANWORD_CONTROLLER_KEY]?.buildVersion !== CONTENT_BUILD_VERSION) {

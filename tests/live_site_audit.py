@@ -70,7 +70,8 @@ SITES = [
     {
         "category": "sports",
         "name": "Yahoo Sports Article",
-        "url": "https://news.yahoo.co.jp/articles/23331cd5c79e0ef5f9e014f7dbe5604d50443ffa",
+        "url": "https://news.yahoo.co.jp/categories/sports",
+        "article_index": True,
     },
     {
         "category": "news",
@@ -101,6 +102,10 @@ SITES = [
         "category": "forum",
         "name": "Yahoo Chiebukuro",
         "url": "https://detail.chiebukuro.yahoo.co.jp/qa/question_detail/q1110642126",
+        "alternative": {
+            "name": "OKWAVE Q&A",
+            "url": "https://okwave.jp/qa/q10493257.html",
+        },
     },
     {
         "category": "forum",
@@ -308,6 +313,23 @@ def validate_annotations(raw_annotations):
     return validated_targets
 
 
+def load_document(page, url):
+    # Some journal pages load synchronous assets before DOMContentLoaded.
+    timeout = 75_000 if urlparse(url).hostname == "www.jstage.jst.go.jp" else 30_000
+    for attempt in range(2):
+        try:
+            response = page.goto(url, wait_until="domcontentloaded", timeout=timeout)
+        except PlaywrightTimeoutError:
+            if attempt:
+                raise
+            continue
+        if response and response.ok:
+            return
+        if attempt or not response or response.status < 500:
+            raise RuntimeError(f"HTTP {response.status if response else 'no response'} at {url}")
+        page.wait_for_timeout(1_000)
+
+
 def audit_page(context, bundle, site):
     print(f"[starting] {site['category']}: {site['name']}", flush=True)
     page = context.new_page()
@@ -328,15 +350,40 @@ def audit_page(context, bundle, site):
     }
 
     try:
-        page.goto(site["url"], wait_until="domcontentloaded", timeout=30_000)
+        try:
+            load_document(page, site["url"])
+        except (RuntimeError, PlaywrightTimeoutError) as error:
+            # Only substitute an unreachable page, never a failed extension check.
+            if "alternative" not in site:
+                raise
+            result["unavailable"] = {"name": site["name"], "url": site["url"], "error": str(error)}
+            result.update(site["alternative"])
+            print(f"[unavailable] {site['name']}: {error}. Testing {result['name']} instead.", flush=True)
+            load_document(page, result["url"])
+        if site.get("article_index"):
+            # Yahoo removes older articles. Select a current article from its sports section.
+            links = page.locator("a[href]").evaluate_all("(nodes) => nodes.map(n => n.href)")
+            article_url = next((url for url in links if re.fullmatch(
+                r"https://news\.yahoo\.co\.jp/articles/[a-f0-9]{40}", url
+            )), None)
+            if not article_url:
+                raise RuntimeError("No current Yahoo sports article found")
+            load_document(page, article_url)
         try:
             page.wait_for_load_state("networkidle", timeout=6_000)
         except PlaywrightTimeoutError:
             pass
         page.wait_for_timeout(1_000)
         result["final_url"] = page.url
+        result["title"] = page.title()
 
         body_text = page.locator("body").inner_text(timeout=10_000)
+        if "指定されたURLは存在しませんでした" in body_text:
+            raise RuntimeError("article has expired")
+        if site.get("article_index") or "unavailable" in result:
+            article = page.locator("article").first.inner_text(timeout=10_000)
+            if len(re.findall(r"[ぁ-んァ-ン一-龯]", article)) < 30:
+                raise RuntimeError("article did not expose Japanese content")
         if not re.search(r"[\u3040-\u30ff\u3400-\u9fff]", body_text):
             raise RuntimeError("page did not expose Japanese body text")
         result["katakana_candidates"] = compact_katakana_candidates(body_text)
@@ -431,7 +478,6 @@ def audit_page(context, bundle, site):
             raw_loanword_annotations,
             {item["surface"] for item in result["eligible_katakana_candidates"]},
         )
-        result["status"] = "passed"
         result["annotation_count"] = len(raw_annotations)
         result["loanword_annotation_count"] = len(raw_loanword_annotations)
         result["validated_loanword_target_count"] = validated_loanword_target_count
@@ -440,9 +486,10 @@ def audit_page(context, bundle, site):
         result["loanword_annotations"] = compact_loanword_annotations(
             raw_loanword_annotations
         )
-        screenshot_path = ARTIFACTS / f"{site['category']}-{safe_slug(site['name'])}.png"
+        screenshot_path = ARTIFACTS / f"{site['category']}-{safe_slug(result['name'])}.png"
         page.screenshot(path=str(screenshot_path), full_page=False)
         result["screenshot"] = str(screenshot_path.relative_to(ROOT)).replace("\\", "/")
+        result["status"] = "passed"
     except Exception as error:
         result["error"] = str(error)
     finally:
@@ -481,7 +528,7 @@ with sync_playwright() as playwright:
         results.append(page_result)
         print(
             f"[{page_result['status']}] {target_site['category']}: "
-            f"{target_site['name']} ({page_result['annotation_count']} readings, "
+            f"{page_result['name']} ({page_result['annotation_count']} readings, "
             f"{page_result['loanword_annotation_count']} loanword origins)",
             flush=True,
         )
@@ -493,6 +540,7 @@ summary = {
     "site_count": len(results),
     "passed_count": sum(result["status"] == "passed" for result in results),
     "failed_count": sum(result["status"] != "passed" for result in results),
+    "substitutions": [result["unavailable"] for result in results if "unavailable" in result],
     "annotation_count": sum(result["annotation_count"] for result in results),
     "loanword_annotation_count": sum(
         result["loanword_annotation_count"] for result in results

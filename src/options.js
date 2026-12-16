@@ -121,7 +121,9 @@ function updateTargetLanguageCopy() {
   [...elements.targetLanguage.options].forEach((option) => {
     option.textContent = targetLanguageName(option.value);
   });
-  elements.languagePreview.textContent = targetLanguageName(elements.targetLanguage.value);
+  elements.languagePreview.textContent = targetLanguageName(state.settings.targetLanguage);
+  elements.languagePending.hidden = elements.targetLanguage.value === state.settings.targetLanguage;
+  elements.languagePendingValue.textContent = targetLanguageName(elements.targetLanguage.value);
 }
 
 function updateKeyVisibilityButton() {
@@ -290,27 +292,30 @@ function configuredOrigin(baseUrl) {
   }
 }
 
-function currentSettings(includeApiKey = false) {
+// The background merges these fields with the saved target. A language draft
+// belongs exclusively to saveTargetLanguage(), even during connection tests.
+function connectionDraft() {
   const settings = {
     baseUrl: elements.baseUrl.value.trim().replace(/\/+$/, ""),
-    model: elements.model.value.trim(),
-    targetLanguage: elements.targetLanguage.value
+    model: elements.model.value.trim()
   };
   const apiKey = elements.apiKey.value.trim();
-  if (includeApiKey && apiKey) {
+  if (apiKey) {
     settings.apiKey = apiKey;
   }
   return settings;
 }
 
-function validateSettings(settings) {
-  parseApiOrigin(settings.baseUrl);
+function connectionOrigin(settings) {
+  const origin = parseApiOrigin(settings.baseUrl);
+  if (state.settings.hasApiKey && !settings.apiKey &&
+      new URL(settings.baseUrl).origin !== new URL(state.settings.baseUrl).origin) {
+    throw new Error(t("error.API_ORIGIN_CHANGED"));
+  }
   if (!settings.model) {
     throw new Error(t("error.modelRequired"));
   }
-  if (!settings.targetLanguage) {
-    throw new Error(t("error.targetRequired"));
-  }
+  return origin;
 }
 
 function showSection(sectionName, updateHash = true) {
@@ -426,6 +431,7 @@ function normalizeHistoryRecord(record, index) {
     id: record?.id ?? record?._id ?? String(index),
     source: String(record?.sourceText ?? record?.source ?? record?.originalText ?? record?.original ?? ""),
     translation: String(record?.translatedText ?? record?.translation ?? record?.targetText ?? record?.result ?? ""),
+    targetLanguage: String(record?.targetLanguage ?? "").trim(),
     pageTitle: String(record?.pageTitle ?? record?.title ?? t("history.unknownPage")),
     pageUrl,
     createdAt: getRecordDate(record),
@@ -497,6 +503,13 @@ function renderHistory() {
     const tokens = document.createElement("span");
     tokens.textContent = t("token.label", { count: formatNumber(record.tokens) });
     meta.append(page, time, tokens);
+    if (record.targetLanguage) {
+      const target = document.createElement("span");
+      target.className = "history-target";
+      target.title = t("nav.language");
+      target.textContent = `→ ${targetLanguageName(record.targetLanguage)}`;
+      meta.append(target);
+    }
     copy.append(source, translation, meta);
 
     const remove = document.createElement("button");
@@ -572,6 +585,27 @@ function renderUsage() {
   elements.usageTableBody.append(fragment);
 }
 
+function setHistoryData(data) {
+  state.history = Array.isArray(data?.history) ? data.history : [];
+}
+
+function setUsageData(data) {
+  state.usageRecords = Array.isArray(data?.usageRecords) ? data.usageRecords : [];
+  state.summary = data?.summary && typeof data.summary === "object" ? data.summary : {};
+}
+
+// Mutations return a dashboard. Only update the affected section, as both
+// settings forms may contain edits that have not been submitted.
+async function refreshHistory(message) {
+  setHistoryData(await runtimeMessage(message));
+  renderHistory();
+}
+
+async function refreshUsage(message) {
+  setUsageData(await runtimeMessage(message));
+  renderUsage();
+}
+
 function applyDashboard(data) {
   const settings = data?.settings || {};
   state.settings = {
@@ -582,9 +616,8 @@ function applyDashboard(data) {
     hasApiKey: Boolean(settings.hasApiKey),
     apiKeyHint: String(settings.apiKeyHint || "")
   };
-  state.history = Array.isArray(data?.history) ? data.history : [];
-  state.usageRecords = Array.isArray(data?.usageRecords) ? data.usageRecords : [];
-  state.summary = data?.summary && typeof data.summary === "object" ? data.summary : {};
+  setHistoryData(data);
+  setUsageData(data);
   state.dashboardPhase = "ready";
   state.dashboardError = "";
 
@@ -597,15 +630,39 @@ function applyDashboard(data) {
   applyUiLanguage(state.settings.uiLanguage);
 }
 
-async function refreshDashboard() {
-  const dashboard = await runtimeMessage({ type: "GET_TRANSLATION_DASHBOARD" });
-  applyDashboard(dashboard || {});
+function applyConnectionReceipt(dashboard, submitted) {
+  const { settings } = dashboard;
+  state.settings.baseUrl = settings.baseUrl;
+  state.settings.model = settings.model;
+  state.settings.hasApiKey = Boolean(settings.hasApiKey);
+  state.settings.apiKeyHint = settings.apiKeyHint || "";
+
+  // An edit made while waiting for permission or storage is a new draft.
+  // Clearing a key deliberately empties only the key input.
+  const current = connectionDraft();
+  if (submitted && current.baseUrl === submitted.baseUrl) {
+    elements.baseUrl.value = state.settings.baseUrl;
+  }
+  if (submitted && current.model === submitted.model) {
+    elements.model.value = state.settings.model;
+  }
+  if (!submitted || current.apiKey === submitted.apiKey) {
+    elements.apiKey.value = "";
+  }
+  updateKeyHint();
+  updateConnectionBadge();
+  // A new or cleared key may change which historical fields are redacted.
+  if (!submitted || submitted.apiKey) {
+    setHistoryData(dashboard);
+    setUsageData(dashboard);
+    renderHistory();
+    renderUsage();
+  }
 }
 
 async function saveConnectionSettings() {
-  const settings = currentSettings(true);
-  validateSettings(settings);
-  const newOrigin = parseApiOrigin(settings.baseUrl);
+  const settings = connectionDraft();
+  const newOrigin = connectionOrigin(settings);
   const oldOrigin = configuredOrigin(state.settings.baseUrl);
   const previousPermissionCheck = containsOriginPermission(newOrigin);
   const permissionRequest = requestOriginPermission(newOrigin);
@@ -613,8 +670,9 @@ async function saveConnectionSettings() {
     previousPermissionCheck,
     permissionRequest
   ]);
+  let dashboard;
   try {
-    await runtimeMessage({
+    dashboard = await runtimeMessage({
       type: "SAVE_TRANSLATION_SETTINGS",
       settings
     });
@@ -624,16 +682,15 @@ async function saveConnectionSettings() {
     }
     throw error;
   }
+  applyConnectionReceipt(dashboard, settings);
   if (oldOrigin && oldOrigin !== newOrigin) {
     await removeOriginPermission(oldOrigin);
   }
-  await refreshDashboard();
 }
 
 async function testCurrentConnection() {
-  const settings = currentSettings(true);
-  validateSettings(settings);
-  const testOrigin = parseApiOrigin(settings.baseUrl);
+  const settings = connectionDraft();
+  const testOrigin = connectionOrigin(settings);
   const savedOrigin = configuredOrigin(state.settings.baseUrl);
   const previousPermissionCheck = containsOriginPermission(testOrigin);
   const permissionRequest = requestOriginPermission(testOrigin);
@@ -654,13 +711,14 @@ async function testCurrentConnection() {
 }
 
 async function saveTargetLanguage() {
-  await runtimeMessage({
+  const dashboard = await runtimeMessage({
     type: "SAVE_TRANSLATION_SETTINGS",
     settings: {
       targetLanguage: elements.targetLanguage.value
     }
   });
-  await refreshDashboard();
+  state.settings.targetLanguage = dashboard.settings.targetLanguage;
+  updateTargetLanguageCopy();
 }
 
 async function saveUiLanguage(uiLanguage) {
@@ -681,8 +739,8 @@ async function clearSavedApiKey() {
     },
     clearApiKey: true
   };
-  await runtimeMessage(payload);
-  await refreshDashboard();
+  const dashboard = await runtimeMessage(payload);
+  applyConnectionReceipt(dashboard);
 }
 
 function bindElements() {
@@ -704,6 +762,8 @@ function bindElements() {
     languageForm: byId("language-form"),
     targetLanguage: byId("target-language"),
     languagePreview: byId("language-preview-value"),
+    languagePending: byId("language-pending"),
+    languagePendingValue: byId("language-pending-value"),
     saveLanguage: byId("save-language"),
     historySearch: byId("history-search"),
     historyCount: byId("history-count"),
@@ -751,9 +811,7 @@ function bindEvents() {
     }
   });
 
-  elements.targetLanguage.addEventListener("change", () => {
-    elements.languagePreview.textContent = targetLanguageName(elements.targetLanguage.value);
-  });
+  elements.targetLanguage.addEventListener("change", updateTargetLanguageCopy);
 
   elements.apiForm.addEventListener("submit", async (event) => {
     event.preventDefault();
@@ -771,22 +829,34 @@ function bindEvents() {
   elements.languageForm.addEventListener("submit", async (event) => {
     event.preventDefault();
     setBusy(elements.saveLanguage, true, "busy.saving");
+    elements.targetLanguage.disabled = true;
     try {
       await saveTargetLanguage();
       showToast(t("toast.targetSaved", {
-        language: targetLanguageName(elements.targetLanguage.value)
+        language: targetLanguageName(state.settings.targetLanguage)
       }));
     } catch (error) {
       showToast(getErrorMessage(error), "error");
     } finally {
       setBusy(elements.saveLanguage, false);
+      elements.targetLanguage.disabled = false;
     }
   });
 
   elements.testConnection.addEventListener("click", async () => {
     setBusy(elements.testConnection, true, "busy.testing");
     try {
-      await testCurrentConnection();
+      const result = await testCurrentConnection();
+      if (result.usageSaved === false) {
+        showToast(t("toast.usageNotSaved"), "error");
+        return;
+      }
+      try {
+        await refreshUsage({ type: "GET_TRANSLATION_DASHBOARD" });
+      } catch {
+        showToast(t("toast.usageRefreshFailed"), "error");
+        return;
+      }
       showToast(t("toast.connectionSuccess"));
     } catch (error) {
       showToast(t("error.connectionFailed", { message: getErrorMessage(error) }), "error");
@@ -827,8 +897,7 @@ function bindEvents() {
         return String(id) === button.dataset.historyId;
       });
       const id = sourceRecord?.id ?? sourceRecord?._id ?? button.dataset.historyId;
-      await runtimeMessage({ type: "DELETE_TRANSLATION_HISTORY_ITEM", id });
-      await refreshDashboard();
+      await refreshHistory({ type: "DELETE_TRANSLATION_HISTORY_ITEM", id });
       showToast(t("toast.historyDeleted"));
     } catch (error) {
       setBusy(button, false);
@@ -846,8 +915,7 @@ function bindEvents() {
     }
     setBusy(elements.clearHistory, true, "busy.clearing");
     try {
-      await runtimeMessage({ type: "CLEAR_TRANSLATION_HISTORY" });
-      await refreshDashboard();
+      await refreshHistory({ type: "CLEAR_TRANSLATION_HISTORY" });
       showToast(t("toast.historyCleared"));
     } catch (error) {
       showToast(getErrorMessage(error), "error");
@@ -873,8 +941,7 @@ function bindEvents() {
     }
     setBusy(elements.clearUsage, true, "busy.clearing");
     try {
-      await runtimeMessage({ type: "CLEAR_TOKEN_USAGE" });
-      await refreshDashboard();
+      await refreshUsage({ type: "CLEAR_TOKEN_USAGE" });
       showToast(t("toast.usageCleared"));
     } catch (error) {
       showToast(getErrorMessage(error), "error");
@@ -890,7 +957,8 @@ async function initialize() {
   bindEvents();
   showSection(location.hash.slice(1), false);
   try {
-    await refreshDashboard();
+    const dashboard = await runtimeMessage({ type: "GET_TRANSLATION_DASHBOARD" });
+    applyDashboard(dashboard || {});
     elements.loadingState.hidden = true;
     document.querySelector(`[data-panel="${sectionCopy[location.hash.slice(1)] ? location.hash.slice(1) : "api"}"]`).hidden = false;
   } catch (error) {
