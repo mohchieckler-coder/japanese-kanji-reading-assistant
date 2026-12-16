@@ -38,6 +38,27 @@
         <p id="loanword-origin-status" class="loanword-status" role="status" aria-live="polite">
           正在检查外来语标注状态…
         </p>
+        <details id="loanword-details" hidden open>
+          <summary><span data-i18n="popup.words.title">本页词表</span></summary>
+          <p id="loanword-stats"></p>
+          <fieldset id="loanword-preferences">
+            <legend data-i18n="popup.words.settings">仅此页</legend>
+            <label><input type="checkbox" id="loanword-large"><span data-i18n="popup.words.large">放大标注</span></label>
+            <label><input type="checkbox" id="loanword-brands"><span data-i18n="popup.words.brands">品牌与专名</span></label>
+            <label><input type="checkbox" id="loanword-components"><span data-i18n="popup.words.components">构词说明</span></label>
+          </fieldset>
+          <div class="word-navigation">
+            <label><input type="checkbox" id="loanword-unknown-only"><span id="loanword-unknown-label"></span></label>
+            <input type="button" id="loanword-prev">
+            <input type="button" id="loanword-next">
+          </div>
+          <div class="word-caption">
+            <span data-i18n="popup.words.hint">点词定位原文</span>
+            <span id="loanword-position" aria-live="polite"></span>
+          </div>
+          <p id="loanword-feedback" role="status" hidden></p>
+          <div id="loanword-list"></div>
+        </details>
       </section>
       <section class="translation-card" aria-labelledby="translation-heading">
         <div>

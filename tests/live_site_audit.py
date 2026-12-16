@@ -5,6 +5,7 @@ from collections import Counter, defaultdict
 from pathlib import Path
 from urllib.parse import unquote, urlparse
 
+from playwright.sync_api import Error as PlaywrightError
 from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
 from playwright.sync_api import sync_playwright
 
@@ -319,9 +320,14 @@ def load_document(page, url):
     for attempt in range(2):
         try:
             response = page.goto(url, wait_until="domcontentloaded", timeout=timeout)
-        except PlaywrightTimeoutError:
-            if attempt:
+        except PlaywrightError as exc:
+            # Retry a transient navigation reset just like a timeout. Never
+            # retry a failed injection, page assertion or annotation check.
+            if attempt or not (isinstance(exc, PlaywrightTimeoutError)
+                               or "net::ERR_CONNECTION_RESET" in str(exc)):
                 raise
+            print(f"[retry] Navigation interrupted at {url}", flush=True)
+            page.wait_for_timeout(1_000)
             continue
         if response and response.ok:
             return

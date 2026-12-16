@@ -152,6 +152,149 @@ button:disabled {
   color: #b42318;
 }
 
+/* Keep the reading controls and the first few words in view together. */
+main:has(#loanword-details:not([hidden])) {
+  padding: 10px 14px 14px;
+
+  .locale-toolbar { margin-bottom: 4px; }
+  .brand { display: none; }
+  h1 { font-size: 15px; }
+  .status { margin: 5px 0 8px; min-height: 0; font-size: 12px; line-height: 1.4; }
+  #toggle, .loanword-toggle, .secondary { min-height: 36px; padding: 7px 9px; }
+  .loanword-action, .translation-card { margin-top: 8px; }
+  .loanword-status { min-height: 0; margin: 5px 0 8px; font-size: 11px; }
+}
+
+#loanword-details {
+  border: 1px solid #d7e2ef;
+  border-radius: 10px;
+  background: white;
+  text-align: left;
+  font-size: 12px;
+  line-height: 1.4;
+  color: #344054;
+  overflow-wrap: anywhere;
+}
+
+#loanword-details summary {
+  padding: 8px 10px;
+  cursor: pointer;
+  color: #1849a9;
+  font-weight: 700;
+  font-size: 13px;
+}
+
+#loanword-stats, #loanword-feedback {
+  margin: 0 10px 7px;
+  font-size: 11px;
+}
+
+#loanword-stats {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+#loanword-feedback { color: #b42318; }
+
+#loanword-preferences {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 10px;
+  min-width: 0;
+  margin: 0 9px;
+  border: 0;
+  border-top: 1px solid #e4e7ec;
+  padding: 0;
+}
+
+#loanword-preferences legend {
+  padding: 0 6px 0 0;
+  color: #475467;
+  font-size: 11px;
+}
+
+#loanword-details label {
+  display: inline-flex;
+  align-items: center;
+  cursor: pointer;
+  gap: 4px;
+  min-height: 26px;
+}
+
+#loanword-details input[type="checkbox"] {
+  margin: 0;
+  accent-color: #175cd3;
+}
+
+.word-navigation, .word-caption {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 5px;
+  padding: 4px 9px;
+}
+
+.word-navigation label { margin-right: auto; }
+
+.word-navigation input[type="button"] {
+  flex: none;
+  min-height: 28px;
+  padding: 4px 7px;
+  font: inherit;
+  font-weight: 600;
+  color: #1849a9;
+  border: 1px solid #b2ccff;
+  border-radius: 6px;
+  background: #fff;
+  cursor: pointer;
+}
+
+.word-navigation input[type="button"]:hover:not(:disabled) { background: #eff8ff; }
+.word-navigation input:disabled { opacity: .5; cursor: default; }
+
+.word-caption {
+  background: #f2f6fb;
+  font-size: 11px;
+  color: #475467;
+  font-variant-numeric: tabular-nums;
+}
+
+#loanword-list {
+  max-height: 153px;
+  overflow: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  padding-bottom: 3px;
+}
+
+#loanword-list button {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.13fr);
+  gap: 2px 8px;
+  padding: 7px 9px;
+  color: #101828;
+  font-size: 12px;
+  line-height: 1.45;
+  font-weight: 600;
+  background: #fff;
+  text-align: left;
+  border-radius: 0;
+  border-bottom: 1px solid #eaecf0;
+  min-height: 34px;
+  overflow-wrap: anywhere;
+}
+
+#loanword-details:has(#loanword-large:checked) #loanword-list button { font-size: 14px; }
+#loanword-list button span:nth-child(2) { color: #1849a9; font-weight: 500; }
+#loanword-list button[data-kind="unknown"] span:nth-child(2) { color: #854a0e; }
+#loanword-list small { grid-column: 1 / -1; color: #475467; font-size: 11px; font-weight: 400; }
+#loanword-list button:hover { background: #f5faff; }
+#loanword-list button[aria-current] { background: #e6f1ff; box-shadow: inset 3px 0 #175cd3; }
+#loanword-list p { margin: 12px; text-align: center; color: #475467; }
+#loanword-details :focus-visible { outline: 2px solid #175cd3; outline-offset: -2px; }
+
 .secondary {
   margin-top: 10px;
   border: 1px solid #d0d5dd;

@@ -9,6 +9,10 @@ import {
   NINJAL_LOANWORD_SOURCE,
   NINJAL_REVIEWED_LOANWORD_DEFINITIONS
 } from "./data/loanword-origins-ninjal-reviewed.mjs";
+import {
+  REVIEWED_CONTEXT_WORDS,
+  REVIEWED_WHOLE_WORDS
+} from "./data/loanword-origins-reviewed-2026-12.mjs";
 
 export { JMDICT_LOANWORD_ORIGIN_METADATA, NINJAL_LOANWORD_SOURCE };
 
@@ -216,10 +220,15 @@ const LEGACY_CURATED_LOANWORD_DEFINITIONS = Object.freeze([
   ["fi-sauna", "fi", "sauna", ["サウナ"]]
 ]);
 
+function reviewedDefinition(review) {
+  return [review.id, review.language, review.origin, [review.surface], review];
+}
+
 const CURATED_LOANWORD_DEFINITIONS = Object.freeze([
   ...LEGACY_CURATED_LOANWORD_DEFINITIONS,
   ...REVIEWED_CORE_LOANWORD_DEFINITIONS,
-  ...NINJAL_REVIEWED_LOANWORD_DEFINITIONS
+  ...NINJAL_REVIEWED_LOANWORD_DEFINITIONS,
+  ...REVIEWED_WHOLE_WORDS.map(reviewedDefinition)
 ]);
 
 const JMDICT_LANGUAGE_CODES = Object.freeze({
@@ -343,9 +352,11 @@ function defineLoanword([id, language, origin, rawSurfaces, evidence = null], so
     countryMark,
     origin,
     surfaces,
+    kind: evidence?.kind ?? (id === "en-professional" ? "contextual" : "lexical"),
+    boundary: evidence?.boundary ?? null,
     confidence: source === "curated" ? "high" : "dictionary",
     reviewedAt: source === "curated"
-      ? REVIEWED_AT
+      ? evidence?.reviewedAt ?? REVIEWED_AT
       : JMDICT_LOANWORD_ORIGIN_METADATA.dictionaryDate,
     source,
     sourceId: typeof evidence?.sourceId === "string" ? evidence.sourceId : null
@@ -360,6 +371,9 @@ export const LOANWORD_ORIGINS = Object.freeze(
 );
 
 const SURFACE_INDEX = new Map();
+const CONTEXT_INDEX = new Map(REVIEWED_CONTEXT_WORDS.map((review) => [
+  review.surface, defineLoanword(reviewedDefinition(review))
+]));
 for (const entry of LOANWORD_ORIGINS) {
   for (const surface of entry.surfaces) {
     if (SURFACE_INDEX.has(surface)) {
@@ -386,21 +400,63 @@ for (const [firstCharacter, candidates] of MATCH_CANDIDATES_BY_FIRST_CHARACTER) 
 // The middle dot is punctuation and therefore a safe separator between two
 // independently annotatable katakana words. It remains allowed *inside* an
 // explicitly cataloged surface such as ア・ラ・カルト.
-const KATAKANA_WORD_CHARACTER = /^[\p{Script=Katakana}ーｰ]$/u;
+const KATAKANA_WORD_CHARACTER = /^[\p{Script=Katakana}ーｰ\u3099\u309a\uff9e\uff9f]$/u;
 
 function isKatakanaWordCharacter(character) {
   return Boolean(character) && KATAKANA_WORD_CHARACTER.test(character);
 }
 
-function hasSafeKatakanaBoundaries(text, start, end) {
-  return !isKatakanaWordCharacter(text[start - 1]) &&
-    !isKatakanaWordCharacter(text[end]);
+function hasSafeKatakanaBoundaries(text, start, end, context) {
+  return !isKatakanaWordCharacter(start ? text[start - 1] : context.prefix.at(-1)) &&
+    !isKatakanaWordCharacter(text[end] ?? context.suffix[0]);
+}
+
+// Fold only kana width and voiced pairs. Never normalize the whole page:
+// NFKC would also change symbols, fractions and other unrelated characters.
+// The map stores UTF-16 boundaries, including both units of a surrogate pair.
+const KANA_FOLD = /[ァ-ヺｦ-ﾝ][\u3099\u309aﾞﾟ]|[･ｦ-ﾟ]/gu;
+
+function matchView(original) {
+  if (!/[･ｦ-ﾟ\u3099\u309a]/u.test(original)) {
+    return { text: original, original, offsets: null };
+  }
+  const offsets = [0];
+  let cursor = 0;
+  const text = original.replace(KANA_FOLD, (part, start) => {
+    while (cursor < start) offsets.push(++cursor);
+    const folded = part.normalize("NFKC");
+    for (let i = 1; i <= folded.length; i += 1) {
+      offsets.push(start + (i === folded.length ? part.length : i));
+    }
+    cursor = start + part.length;
+    return folded;
+  });
+  while (cursor < original.length) offsets.push(++cursor);
+  return { text, original, offsets };
+}
+
+function foldContext(value) {
+  return typeof value === "string" ? value.replace(KANA_FOLD, (s) => s.normalize("NFKC")) : "";
 }
 
 const PROFESSIONAL_CONTEXT_BEFORE = /(?:元|現役|女子|男子|若手|トップ|ベテラン|アマ(?:チュア)?(?:から)?|職業)$/u;
 const PROFESSIONAL_CONTEXT_AFTER = /^(?:野球|スポーツ|選手|契約|入り|転向|棋士|レス|ゴルファー|テニス|サッカー|ボクサー|レーサー|リーグ|チーム|コーチ|仕様|版|向け|用|並み|級|として|にな(?:る|った)|の(?:世界|仕事|選手)|が(?:参加|出場|指導)|を(?:目指|育成))/u;
 
 function lacksRequiredLoanwordContext(text, surface, start, end, context = {}) {
+  // マルク・ブロック refers to Marc Bloch, not the German currency.
+  if (surface === "マルク" && /^[・\s]+ブロック/u.test(text.slice(end) + context.suffix)) {
+    return true;
+  }
+  if (/^(?:アリーナ|アート)$/u.test(surface) && /^[・\s]+[ァ-ヺー]{2,}/u.test(text.slice(end) + context.suffix)) return true;
+  if (surface === "コンパス" && /(?:この|その|同)\s*$/u.test(context.prefix + text.slice(0, start))
+      && /^では/u.test(text.slice(end) + context.suffix)) return true;
+  if (surface === "インクリメント" && /^[PＰ](?![A-Za-z])/u.test(text.slice(end) + context.suffix)) return true;
+  if (surface === "コンパス" && /(?:[〈《「][^〉》」]{1,35})$/u.test(context.prefix + text.slice(0, start))
+      && /^[〉》」](?:という|と呼ばれる)/u.test(text.slice(end) + context.suffix)) return true;
+  if (surface === "ゲスト") {
+    const paragraph = context.paragraph || context.prefix + text + context.suffix;
+    return /映画|監督|原題|俳優|ゲスト(?:氏|監督|教授|著)/u.test(paragraph);
+  }
   if (surface !== "プロ") {
     return false;
   }
@@ -410,8 +466,125 @@ function lacksRequiredLoanwordContext(text, surface, start, end, context = {}) {
     && !PROFESSIONAL_CONTEXT_AFTER.test(`${text.slice(end)}${suffix}`);
 }
 
+// Check the current occurrence, including across a safe inline boundary.
+// A positive cue elsewhere in the paragraph cannot license its homograph.
+const LOCAL_CUES = new Map([
+  ["リスト", [/(?:再生|購読|連絡先|参加者|配信|候補|商品|在庫|チェック)$/, /^を(?:開|作成|更新|表示|確認|保存)/]],
+  ["ベース", [/(?:依頼|時間|年率|日次|現金|契約)$/, /^(?:に|として|とし)(?:した|して|、|設計|考|開発)/]],
+  ["パン", [/(?:焼きたての|焼き菓子や|朝食の|小麦の|食|菓子|焼いた)$/, /^(?:を(?:焼|食|つく|作)|屋|生地|粉)/]],
+  ["リード", [/[0-9０-９一二三四五六七八九十]+点の$/, /^を(?:奪|広げ|守り切|縮め)/]],
+  ["グローブ", [/(?:捕手の|野球用の|手につけた)$/, /^(?:で捕球|を(?:はめ|装着))/]],
+  ["ロール", [/ピック[＆&]$/]],
+  ["ベスト", [null, /^(?:[8８４4]|[1１][6６]|を尽く)/]],
+  ["タイム", [/(?:完走|記録|走破|自己最高)$/, /^を(?:出|計|測|記録|競|縮め|評価|比較)/]],
+  ["メイン", [null, /^(?:の(?!州)|会場|料理|画面|となる|にして)/]],
+  ["ニーズ", [/(?:顧客|市場|消費者|個別|利用者|住民)の?$/, /^(?:に(?:応|合|対応)|を(?:満た|把握|調査))/]],
+  ["リスク", [/(?:感染|経営|投資|健康|災害|発生)$/, /^(?:に(?:備|対応)|を(?:避|軽減|低減|管理|回避)|が(?:高|低))/]],
+  ["パート", [/(?:講義|研修|前半|後半|解説|演習)$/]],
+  ["ライン", [/(?:微妙な|境界|生産|製造|安全|合格)$/]],
+  ["レート", [/(?:為替|交換|換算|変換)$/]],
+  ["ミニ", [null, /^(?:解説|講座|展示|特集|企画)/]],
+  ["トレーナー", [/(?:専属|担当|研修)の?$/, /^(?:として|が指導|から指導)/]]
+]);
+
+// A title can establish the topic, but it cannot turn every ambiguous
+// occurrence in the article into a match. Prefer a negative cue on conflict.
+function contextualEntry(text, start, end, context) {
+  const entry = CONTEXT_INDEX.get(text.slice(start, end));
+  if (!entry || (entry.kind === "components" && !context.components)) return null;
+  if (entry.kind === "brand" && !context.brands) return null;
+
+  const before = (context.prefix.slice(-60) + text.slice(Math.max(0, start - 60), start)).slice(-60);
+  const after = (text.slice(end, end + 60) + context.suffix.slice(0, 60)).slice(0, 60);
+  const paragraph = context.paragraph || context.prefix + text + context.suffix;
+  const topic = context.title + "\n" + paragraph;
+  const toy = /(?:^|[^\p{Script=Katakana}ー])レゴ(?:ブロック)?(?![\p{Script=Katakana}ー])|\bLEGO\b/iu.test(topic)
+    && /ワークショップ|制作|組み立て|授業|積み木|玩具|おもちゃ/u.test(topic);
+  switch (entry.boundary) {
+    case "local": {
+      const [left, right] = LOCAL_CUES.get(text.slice(start, end));
+      return left?.test(before) || right?.test(after) ? entry : null;
+    }
+    case "sports":
+      if (/ピック病|指揮者|ギター|列車|高速バス|乗車|鉄道|路線|線路/u.test(paragraph)) return null;
+      if (text.slice(start, end) === "ピック") return /^[＆&]ロール/u.test(after)
+        || /バスケ|ゴール下|スクリーンを掛/u.test(paragraph) ? entry : null;
+      if (text.slice(start, end) === "ライナー") return /打球|打者|投手|野球|内野|外野|直球|三塁|二塁|遊撃/u.test(paragraph)
+        && !/^(?:氏|さん|選手)/u.test(after) ? entry : null;
+      if (/郵便|搬送|投入口|落下|煙道|鉄道|高架|ガード下|線路|警備|着用|上着|衣類|冬物|コートを(?:着|脱|羽織)|塗装|被膜|防寒|雨具/u.test(paragraph)) return null;
+      return /バスケ|サッカー|フットサル|テニス|バレー|バドミントン|野球|打球|投手|打者|球場|ゴール|得点|試合|選手|大会|決勝|シュートを(?:打|決|放)/u.test(paragraph) ? entry : null;
+    case "study":
+      return /対談|講演|講座|セミナー|講師|登壇|テーマ|司会|ゲスト|番組|イベント|放送|対話|会話|スピーカー|トークを聴|カンファレンス|セッション|キーノート/u.test(paragraph)
+        && !/帽子|料理人|調理師/u.test(paragraph) ? entry : null;
+    case "tech":
+      switch (text.slice(start, end)) {
+        case "モード":
+          return /設定|操作|切り替|動作|表示|有効|無効/u.test(paragraph)
+            && !/流行|服飾|服装|音楽|調性|ファッション/u.test(paragraph) ? entry : null;
+        case "ルート":
+          return /経路|交通|道順|配送|移動|運行|路線|走行|案内|通勤/u.test(paragraph)
+            && !/権限|平方根|√|ディレクトリ|管理者|証明書|root/iu.test(paragraph) ? entry : null;
+        case "キー":
+          return /暗号|API|押下|入力|認証|パスワード|署名|配列|キーを押/iu.test(paragraph)
+            && !/鳴き?|叫び?|奇声/u.test(paragraph) ? entry : null;
+        case "フォーム":
+          if (/洗顔|泡|ウレタン|スポンジ|投球|打撃|姿勢|走法|水泳/u.test(paragraph)) return null;
+          return /入力|登録|申し?込|送信|応募|記入|問い?合|回答|電子|アンケート|以下のフォーム|フォームから/u.test(paragraph) ? entry : null;
+        case "コード":
+          return /開発|変数|実装|ソース|生成|実行|関数|文字コード|GitHub|Python|JavaScript|プログラム|認証|QR|暗証|記述/iu.test(paragraph)
+            && !/電源|電線|延長|接続|配線|和音|楽器|ギター|演奏|進行|音楽/u.test(paragraph) ? entry : null;
+        case "レビュー":
+          return /商品|製品|購入|投稿|評価|感想|記事|論文|査読|開発|コード|設計|変更|実装|審査/u.test(paragraph)
+            && !/舞台|公演|宝塚|歌劇|踊り/u.test(paragraph) ? entry : null;
+        case "ベースライン":
+          return /比較|評価|基準|測定|計測|知識|性能|モデル|精度/u.test(paragraph)
+            && !/音楽|演奏|低音|楽曲|ギター/u.test(paragraph) ? entry : null;
+        case "テナント":
+          return /クラウド|サーバ|契約|入居|店舗|物件|賃貸|貸主|募集|分離|Azure|Microsoft/iu.test(paragraph)
+            && !/^(?:氏|さん|教授|著)/u.test(after) ? entry : null;
+        default:
+          return null;
+      }
+    case "career":
+      if (/通信|携帯|運搬|携行|感染|保菌|格安|回線|スマホ|スマートフォン|モバイル|端末|航空|自転車|運送|荷台|病原|端子|電荷|半導体|搬送|伝送|無症状|ウイルス|保因|キャリア波/u.test(paragraph)) {
+        return null;
+      }
+      return /キャリアデザイン|職業|就職|進路|仕事|働き方|転職|卒業後|将来のキャリア|キャリアを(?:築|積)/u.test(topic)
+        && /進路|就職|転職|仕事|働き|職業|自分のキャリア|キャリア(?:デザイン|を(?:考|見|築|積)|で大切|が開|について学)/u.test(paragraph)
+        ? entry : null;
+    case "toy":
+      if (!toy || !/制作|作品|組み|作る|手に|手を|器|表す|個|選び|色|表現|積み/u.test(paragraph)) return null;
+      if (/(?:経済|陣営|貿易|軍事|政治|マルク[・\s]*|同盟|姓|選挙|欧州|歴史家|神経|地域|地区|建築)$/u.test(before)
+        || /^(?:氏|教授|著|圏|経済|す|し|さ|解除|塀|議員|選手)/u.test(after)
+        || /ＳＮＳ|SNS|遮断|拒否|ブロック(?:する|した|された)|(?:経済|貿易|政治|軍事)ブロック/iu.test(paragraph)) return null;
+      return entry;
+    case "software":
+      // ツール also represents Tours, tour, and an animal name.
+      if (/^(?:[・\s]*ド[・\s]|市|近郊|大聖堂|山羊)/u.test(after)) return null;
+      return /(?:AI|ＡＩ|開発|分析|解析|検索|翻訳|生成|編集|支援|学習|管理|診断|可視化|内製|生成AI系の)\s*$/iu.test(before)
+        || /^を(?:インストール|ダウンロード|起動|開発)/u.test(after) ? entry : null;
+    case "lego":
+      return /^\s*(?:®|シリアスプレイ)/u.test(after)
+        || (toy && /発祥|デンマーク|レゴ(?:社|の(?:積み木|玩具|ブロック))/u.test(paragraph))
+        ? entry : null;
+    case "serious-play":
+      return /(?:^|[^\p{Script=Katakana}ーA-Za-z])(?:レゴ|LEGO)[®\uFE0E\uFE0F\s]*$/u.test(before)
+        ? entry : null;
+    case "lego-block":
+      return context.brands && toy && !/^(?:氏|教授|著)/u.test(after) ? entry : null;
+    case "hygge":
+      // The controller supplies evidence scoped to this article. A printed
+      // transliteration already next to the term must not be duplicated.
+      return context.hasDanishHygge && !/^\s*[（(]\s*[A-Za-z]/u.test(after)
+        && !/hygge\s*[（(]\s*$/iu.test(before) ? entry : null;
+    default:
+      return null;
+  }
+}
+
 function findCompleteCompoundPath(text, runStart, runEnd, context) {
-  const paths = new Map([[runEnd, Object.freeze([])]]);
+  // Backpointers avoid repeatedly copying long suffix arrays on large runs.
+  const paths = new Map([[runEnd, { length: 0 }]]);
   for (let position = runEnd - 1; position >= runStart; position -= 1) {
     const candidates = MATCH_CANDIDATES_BY_FIRST_CHARACTER.get(text[position]) ?? [];
     let bestPath = null;
@@ -419,34 +592,44 @@ function findCompleteCompoundPath(text, runStart, runEnd, context) {
       const end = position + candidate.surface.length;
       const suffix = paths.get(end);
       if (
-        end > runEnd
+        candidate.entry.boundary
+        || end > runEnd
         || !suffix
         || !text.startsWith(candidate.surface, position)
         || lacksRequiredLoanwordContext(text, candidate.surface, position, end, context)
       ) {
         continue;
       }
-      const path = Object.freeze([candidate, ...suffix]);
-      if (!bestPath || path.length < bestPath.length) {
-        bestPath = path;
+      if (!bestPath || 1 + suffix.length < bestPath.length) {
+        bestPath = { candidate, suffix, length: 1 + suffix.length };
       }
     }
     if (bestPath) {
       paths.set(position, bestPath);
     }
   }
-  const path = paths.get(runStart);
-  return path?.length >= 2 ? path : null;
+  let path = paths.get(runStart);
+  if (!path || path.length < 2) return null;
+  const parts = [];
+  while (path.candidate) {
+    parts.push(path.candidate);
+    path = path.suffix;
+  }
+  return parts;
 }
 
-function createMatch(text, start, surface, entry) {
-  const end = start + surface.length;
+function createMatch(view, from, to, entry, kind = entry.kind) {
+  const start = view.offsets?.[from] ?? from;
+  const end = view.offsets?.[to] ?? to;
   const annotation = formatLoanwordAnnotation(entry);
   return Object.freeze({
     id: entry.id,
+    kind,
+    sourceId: entry.sourceId,
+    reviewedAt: entry.reviewedAt,
     start,
     end,
-    surface: text.slice(start, end),
+    surface: view.original.slice(start, end),
     origin: entry.origin,
     languageCode: entry.languageCode,
     languageLabel: entry.languageLabel,
@@ -467,16 +650,27 @@ export function formatLoanwordAnnotation(entry) {
 }
 
 export function getLoanwordOrigin(surface) {
-  return typeof surface === "string" ? SURFACE_INDEX.get(surface) ?? null : null;
+  return typeof surface === "string" ? SURFACE_INDEX.get(foldContext(surface)) ?? null : null;
 }
 
 // Returns longest-first-at-each-position, non-overlapping matches. Offsets are
 // UTF-16 string offsets, matching DOM Text node and Range APIs.
-export function findLoanwordMatches(text, context = {}) {
-  if (typeof text !== "string") {
+export function findLoanwordMatches(original, options = {}) {
+  if (typeof original !== "string") {
     throw new TypeError("Loanword matching requires a string");
   }
 
+  const view = matchView(original);
+  const { text } = view;
+  const context = {
+    prefix: foldContext(options.prefix),
+    suffix: foldContext(options.suffix),
+    paragraph: foldContext(options.paragraph),
+    title: foldContext(options.title),
+    hasDanishHygge: options.hasDanishHygge === true,
+    brands: options.brands !== false,
+    components: options.components !== false
+  };
   const matches = [];
   let start = 0;
   while (start < text.length) {
@@ -484,7 +678,7 @@ export function findLoanwordMatches(text, context = {}) {
     const candidate = candidates.find(({ surface }) => {
       const end = start + surface.length;
       return text.startsWith(surface, start)
-        && hasSafeKatakanaBoundaries(text, start, end)
+        && hasSafeKatakanaBoundaries(text, start, end, context)
         && !lacksRequiredLoanwordContext(text, surface, start, end, context);
     });
 
@@ -493,11 +687,21 @@ export function findLoanwordMatches(text, context = {}) {
       while (runEnd < text.length && isKatakanaWordCharacter(text[runEnd])) {
         runEnd += 1;
       }
-      const compoundPath = findCompleteCompoundPath(text, start, runEnd, context);
+      if (!hasSafeKatakanaBoundaries(text, start, runEnd, context)) {
+        start = runEnd;
+        continue;
+      }
+      const contextual = contextualEntry(text, start, runEnd, context);
+      if (contextual) {
+        matches.push(createMatch(view, start, runEnd, contextual));
+        start = runEnd;
+        continue;
+      }
+      const compoundPath = context.components && findCompleteCompoundPath(text, start, runEnd, context);
       if (compoundPath) {
         let partStart = start;
         for (const part of compoundPath) {
-          matches.push(createMatch(text, partStart, part.surface, part.entry));
+          matches.push(createMatch(view, partStart, partStart + part.surface.length, part.entry, "components"));
           partStart += part.surface.length;
         }
       }
@@ -513,7 +717,7 @@ export function findLoanwordMatches(text, context = {}) {
 
     const { surface, entry } = candidate;
     const end = start + surface.length;
-    matches.push(createMatch(text, start, surface, entry));
+    matches.push(createMatch(view, start, start + surface.length, entry));
     start = end;
   }
 

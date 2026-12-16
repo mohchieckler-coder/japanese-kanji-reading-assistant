@@ -234,13 +234,13 @@ try:
             assert page.locator("ruby[data-jp-loanword-origin]").count() == 0
             assert page.locator("ruby[data-jp-furigana]").count() >= 6
             assert page.evaluate(
-                "window.__japaneseSelectionTranslationController__.buildVersion === '2.7.0'"
+                "window.__japaneseSelectionTranslationController__.buildVersion === '2.8.0'"
             )
             assert page.evaluate(
-                "window.__japaneseLoanwordOriginController__.buildVersion === '2.7.0'"
+                "window.__japaneseLoanwordOriginController__.buildVersion === '2.8.0'"
             )
             assert page.evaluate(
-                "window.__japaneseFuriganaAiController__.buildVersion === '2.7.0'"
+                "window.__japaneseFuriganaAiController__.buildVersion === '2.8.0'"
             )
         except Exception:
             status = send_message(page, "GET_FURIGANA_STATUS") if page.evaluate("Boolean(window.__runtimeMessageListeners?.length)") else None
@@ -1564,7 +1564,7 @@ try:
             };
             window.chrome = {
               runtime: {
-                  getManifest: () => ({ version: '2.7.0' }),
+                  getManifest: () => ({ version: '2.8.0' }),
                 sendMessage: async (message) => {
                   window.__popupMessages.push(structuredClone(message));
                   if (message.type === 'GET_TRANSLATION_DASHBOARD') {
@@ -1799,7 +1799,7 @@ try:
         stale_popup.goto(f"{base_url}/dist/popup.html")
         stale_popup.wait_for_load_state("networkidle")
         stale_popup.get_by_text(
-            "Chrome은 아직 이전 버전 1.1.0을 실행 중이지만 디스크 파일은 2.7.0(으)로 업데이트되었습니다.",
+            "Chrome은 아직 이전 버전 1.1.0을 실행 중이지만 디스크 파일은 2.8.0(으)로 업데이트되었습니다.",
             exact=True,
         ).wait_for()
         stale_popup.get_by_text(
@@ -1825,7 +1825,7 @@ try:
             window.__delayedSettings = { targetLanguage: 'en', uiLanguage: 'zh-CN' };
             window.chrome = {
               runtime: {
-                  getManifest: () => ({ version: '2.7.0' }),
+                  getManifest: () => ({ version: '2.8.0' }),
                 sendMessage: async (message) => {
                   if (message.type === 'GET_TRANSLATION_DASHBOARD') {
                     return await new Promise((resolve) => {

@@ -1,6 +1,6 @@
 {
   "name": "japanese-furigana-ai-extension",
-  "version": "2.7.0",
+  "version": "2.8.0",
   "private": true,
   "type": "module",
   "description": "A Chrome extension for local Japanese furigana, katakana loanword origins, and user-configured selection translation.",
@@ -12,10 +12,11 @@
     "package:download": "npm run build && npm run validate && python scripts/package-download.py",
     "test:unit": "node --test tests/unit/*.test.mjs",
     "test:e2e": "python tests/e2e_extension.py",
+    "test:origins": "python tests/loanword_page_test.py && python tests/loanword_popup_test.py",
     "test:extension": "python tests/real_extension_smoke.py",
     "test:site": "python tests/docs_site_test.py",
     "audit:live": "python -u tests/live_site_audit.py",
-    "test": "npm run build && npm run test:unit && npm run test:e2e && npm run test:extension && npm run test:site && npm run validate"
+    "test": "npm run build && npm run test:unit && npm run test:e2e && npm run test:origins && npm run test:extension && npm run test:site && npm run validate"
   },
   "dependencies": {
     "kuromoji": "0.1.2"

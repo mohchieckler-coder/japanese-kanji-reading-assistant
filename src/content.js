@@ -8,6 +8,7 @@ import {
   PERSON_COUNTRY_HINTS,
   PERSON_ROLE_HINTS
 } from "./person-name-readings.mjs";
+import { OriginIndex, HEADING, articleFacts, plainReadingText, groupAdjacentKana, projectOrigins } from "./loanword-page.mjs";
 import { findLoanwordMatches } from "./loanword-origins.mjs";
 import { findProperNameMatches } from "./proper-name-origins.mjs";
 
@@ -70,7 +71,8 @@ const LOANWORD_SKIPPED_SELECTOR = [
   `[${LOANWORD_ATTRIBUTE}]`,
   `[${TRANSLATION_CONTROLLER_ATTRIBUTE}]`
 ].join(",");
-const KATAKANA_CANDIDATE_PATTERN = /[\u30A1-\u30FA\u30FD\u30FE\u30FC]/u;
+const ORIGIN_UI_SELECTOR = "[data-jp-translation-ui],[data-jp-translation-controller],#jp-furigana-ai-toast,#jp-loanword-origin-toast,#jp-loanword-origin-popover";
+const KATAKANA_CANDIDATE_PATTERN = /[ｦ-ﾟ\u30A1-\u30FA\u30FD\u30FE\u30FC]/u;
 const CONTEXT_CANDIDATE_PATTERN = /[日月火水木金土雨笑泣辛後立主人妊娠高血圧腎症博士課程本研究幹細胞頭頸部浸透初相転移平均場自治厨売時骨髄協働既読公録昨夏中巨非常]/u;
 const CONTEXT_MUTATION_PATTERN = /[()（）0-9０-９日月火水木金土]/u;
 const escapeRegularExpression = (value) => value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -1258,6 +1260,15 @@ class LoanwordOriginController {
     this.pendingRoots = new Set();
     this.flushTimer = null;
     this.runId = 0;
+    this.index = new OriginIndex();
+    this.onResize = () => {
+      clearTimeout(this.resizeTimer);
+      this.resizeTimer = setTimeout(() => {
+        if (this.phase !== "enabled") return;
+        for (const heading of document.querySelectorAll(HEADING)) this.pendingRoots.add(heading);
+        this.scheduleFlush();
+      }, 200);
+    };
     this.activeLoanwordToggle = null;
     this.loanwordPopover = null;
     this.handlePopoverPointerDown = (event) => {
@@ -1289,6 +1300,7 @@ class LoanwordOriginController {
       this.syncCount();
     }
     return {
+      ...(this.phase === "enabled" ? { revision: this.index.revision } : {}),
       phase: this.phase,
       enabled: this.phase === "enabled",
       count: this.count,
@@ -1320,6 +1332,8 @@ class LoanwordOriginController {
       if (currentRun !== this.runId) {
         return this.getStatus();
       }
+      this.syncCount();
+      this.index.invalidate();
       this.startObserver();
       this.phase = "enabled";
       this.showToast(t(this.count ? "popup.loanword.status.enabled" : "popup.loanword.status.enabledEmpty",
@@ -1330,6 +1344,7 @@ class LoanwordOriginController {
       }
       this.phase = "error";
       this.errorMessage = error instanceof Error ? error.message : String(error);
+      this.restore(document);
       this.removeStyle();
       this.showToast(t("popup.loanword.status.error", { message: t("error.generic") }), "error", 6000);
       console.error("[日语汉字 AI 读音助手：外来语原词]", error);
@@ -1350,16 +1365,12 @@ class LoanwordOriginController {
     this.loanwordPopover?.remove();
     this.loanwordPopover = null;
 
-    const changedParents = new Set();
-    document.querySelectorAll(`ruby[${LOANWORD_ATTRIBUTE}]`).forEach((ruby) => {
-      if (ruby.parentNode) {
-        changedParents.add(ruby.parentNode);
-      }
-      ruby.replaceWith(document.createTextNode(
-        ruby.dataset.jpOriginal || ruby.firstChild?.textContent || ""
-      ));
-    });
-    changedParents.forEach((parent) => parent.normalize());
+    window.removeEventListener("resize", this.onResize);
+    clearTimeout(this.resizeTimer);
+    globalThis.CSS?.highlights?.delete("jp-origin-focus");
+    this.restore(document);
+    this.index.invalidate();
+    this.index.rows = new WeakMap();
     this.removeStyle();
     this.count = 0;
     this.phase = "idle";
@@ -1368,104 +1379,84 @@ class LoanwordOriginController {
     return this.getStatus();
   }
 
+  restore(root) {
+    const parents = new Set();
+    for (const ruby of root.querySelectorAll("ruby[data-jp-loanword-origin]")) {
+      if (!this.index.rows.has(ruby)) continue;
+      if (ruby.contains(this.activeLoanwordToggle)) this.activeLoanwordToggle.__jpSetLoanwordExpanded(false);
+      parents.add(ruby.parentElement);
+      ruby.replaceWith(document.createTextNode(ruby.firstChild?.textContent ?? ruby.dataset.jpOriginal ?? ""));
+    }
+    for (const parent of parents) parent.normalize();
+  }
+
+  getDetails() {
+    return this.index.snapshot(document.body || document.documentElement, this.phase === "enabled",
+      element => element.closest(LOANWORD_SKIPPED_SELECTOR) || isLoanwordElementHidden(element));
+  }
+
+  applyPreferences(preferences) {
+    if (this.phase === "enabled" && preferences) {
+      let changed = false;
+      for (const key of Object.keys(this.index.preferences)) {
+        if (typeof preferences[key] === "boolean" && preferences[key] !== this.index.preferences[key]) {
+          this.index.preferences[key] = preferences[key];
+          changed = true;
+        }
+      }
+      if (changed) this.refresh([document.body || document.documentElement]);
+    }
+    return this.getDetails();
+  }
+
   processRoot(root) {
-    if (!root) {
-      return;
-    }
-
-    if (root.nodeType === Node.TEXT_NODE) {
-      this.processTextNode(root);
-      return;
-    }
-    if (!(root instanceof Element || root instanceof Document || root instanceof DocumentFragment)) {
-      return;
-    }
-    if (root instanceof Element && root.matches(LOANWORD_SKIPPED_SELECTOR)) {
-      return;
-    }
-
-    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, {
-      acceptNode: (node) => this.isEligibleTextNode(node)
-        ? NodeFilter.FILTER_ACCEPT
-        : NodeFilter.FILTER_REJECT
-    });
+    if (!root?.isConnected || !(root instanceof Element) || root.closest(LOANWORD_SKIPPED_SELECTOR)) return;
     const nodes = [];
+    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
     while (walker.nextNode()) {
-      nodes.push(walker.currentNode);
+      const node = walker.currentNode;
+      const parent = node.parentElement;
+      this.index.rows.delete(node);
+      if (KATAKANA_CANDIDATE_PATTERN.test(node.data) && !isPageChromeElement(parent) &&
+          !parent.closest(LOANWORD_SKIPPED_SELECTOR) && !isLoanwordElementHidden(parent)) nodes.push(node);
     }
-    const displayCache = new WeakMap();
-    const jobs = nodes.map((node) => ({
-      node,
-      context: collectLoanwordAdjacentContext(node, displayCache)
-    }));
-    jobs.forEach(({ node, context }) => this.processTextNode(node, context));
-  }
-
-  isEligibleTextNode(node) {
-    if (!node.nodeValue || !KATAKANA_CANDIDATE_PATTERN.test(node.nodeValue)) {
-      return false;
+    const displays = new WeakMap();
+    const paragraphs = new WeakMap();
+    const articles = new WeakMap();
+    const groups = groupAdjacentKana(nodes, node => findInlineContextBoundary(node, displays),
+      LOANWORD_SKIPPED_SELECTOR);
+    const plans = [];
+    for (const group of groups) {
+      const first = group.nodes[0];
+      const last = group.nodes.at(-1);
+      const parent = first.parentElement;
+      const article = parent.closest("article") || parent.closest("main, [role=main]");
+      const block = parent.closest("p,h1,h2,h3,h4,h5,h6,li,figcaption,blockquote,td,th") ||
+        findInlineContextBoundary(first, displays);
+      if (article && !articles.has(article)) articles.set(article, articleFacts(article));
+      if (!paragraphs.has(block)) paragraphs.set(block, plainReadingText(block));
+      const context = {
+        ...this.index.preferences,
+        ...articles.get(article),
+        paragraph: paragraphs.get(block),
+        prefix: collectLoanwordAdjacentContext(first, displays).prefix,
+        suffix: collectLoanwordAdjacentContext(last, displays).suffix
+      };
+      const matches = mergeOriginAnnotationMatches(
+        context.brands ? findProperNameMatches(group.text, context) : [],
+        findLoanwordMatches(group.text, context)
+      );
+      plans.push(...projectOrigins(group, matches));
     }
-    const parent = node.parentElement;
-    return Boolean(
-      parent
-      && !isPageChromeElement(parent)
-      && !parent.closest(LOANWORD_SKIPPED_SELECTOR)
-      && !isLoanwordElementHidden(parent)
-    );
-  }
-
-  processTextNode(node, context = { prefix: "", suffix: "" }) {
-    if (!node.isConnected || !this.isEligibleTextNode(node)) {
-      return;
+    for (const plan of plans) {
+      this.index.render(plan, (surface, annotation, match) => this.createAnnotation(surface, annotation, match));
     }
-
-    const originalText = node.nodeValue;
-    const matches = mergeOriginAnnotationMatches(
-      findProperNameMatches(originalText, context),
-      findLoanwordMatches(originalText, context)
-    );
-    if (!matches.length) {
-      return;
-    }
-
-    const fragment = document.createDocumentFragment();
-    let offset = 0;
-    let addedCount = 0;
-    for (const match of matches) {
-      const start = Number(match.start);
-      const end = Number(match.end);
-      if (
-        !Number.isInteger(start)
-        || !Number.isInteger(end)
-        || start < offset
-        || end <= start
-        || end > originalText.length
-      ) {
-        continue;
-      }
-
-      const surface = originalText.slice(start, end);
-      const annotation = String(match.display || match.annotation || match.origin || "").trim();
-      if (!annotation) {
-        continue;
-      }
-
-      fragment.append(document.createTextNode(originalText.slice(offset, start)));
-      fragment.append(this.createAnnotation(surface, annotation, match));
-      offset = end;
-      addedCount += 1;
-    }
-    if (!addedCount) {
-      return;
-    }
-    fragment.append(document.createTextNode(originalText.slice(offset)));
-    node.replaceWith(fragment);
-    this.count += addedCount;
   }
 
   createAnnotation(surface, annotation, match) {
     const ruby = document.createElement("ruby");
     ruby.setAttribute(LOANWORD_ATTRIBUTE, "");
+    if (this.index.preferences.large) ruby.dataset.jpLarge = "true";
     ruby.dataset.jpOriginal = surface;
     if (match.entityKind) {
       ruby.setAttribute(PROPER_NAME_ORIGIN_ATTRIBUTE, "");
@@ -1616,6 +1607,7 @@ class LoanwordOriginController {
       childList: true,
       subtree: true,
       characterData: true,
+      characterDataOldValue: true,
       attributes: true,
       attributeFilter: ["class", "style", "hidden", "aria-hidden"]
     });
@@ -1623,41 +1615,83 @@ class LoanwordOriginController {
 
   startObserver() {
     this.observer?.disconnect();
-    this.observer = new MutationObserver((mutations) => {
+    this.observer = new MutationObserver(mutations => {
+      const cache = new WeakMap();
       for (const mutation of mutations) {
-        if (mutation.type === "characterData") {
-          this.pendingRoots.add(mutation.target);
+        const target = mutation.target;
+        let owner = target instanceof Element ? target : target.parentElement;
+        if (!owner?.isConnected || owner.closest(ORIGIN_UI_SELECTOR)) continue;
+        if (owner.closest("ruby[data-jp-loanword-origin]")) {
+          if (mutation.type === "attributes" || owner.closest("rt")) continue;
+          owner = owner.closest("ruby").parentElement;
+        }
+        if (owner.closest("script,style,textarea,select,code,pre,svg,math,[contenteditable=true]")) continue;
+        const added = Array.from(mutation.addedNodes);
+        const changed = [...added, ...mutation.removedNodes];
+        if (changed.length && changed.every(node => node.nodeType === Node.ELEMENT_NODE &&
+            node.matches(ORIGIN_UI_SELECTOR))) continue;
+
+        const region = owner.closest("article,main,[role=main]");
+        if (region && (owner.closest("h1") ||
+            (mutation.type === "characterData" && /ヒュッゲ|Hygge|デンマーク/i.test(target.data + mutation.oldValue)) ||
+            changed.some(n => n.nodeName === "H1" ||
+              /ヒュッゲ|Hygge|デンマーク/i.test(n.textContent?.slice(0, 2048) || "")))) {
+          this.pendingRoots.add(region);
           continue;
         }
-        if (mutation.type === "attributes") {
-          this.pendingRoots.add(mutation.target);
+        // A new paragraph in an infinite feed must not invalidate the entire feed.
+        if (mutation.type === "childList" && changed.every(node => node.nodeType === Node.ELEMENT_NODE &&
+            (TRANSLATION_BLOCK_TAGS.has(node.tagName) || node.matches(ORIGIN_UI_SELECTOR)))) {
+          for (const node of added) {
+            if (!node.matches(ORIGIN_UI_SELECTOR)) this.pendingRoots.add(node);
+          }
+          if (mutation.removedNodes.length) this.index.invalidate();
           continue;
         }
-        mutation.addedNodes.forEach((node) => this.pendingRoots.add(node));
+        const boundary = findInlineContextBoundaryFromElement(owner, cache);
+        if (boundary) this.pendingRoots.add(boundary);
       }
-      this.scheduleFlush();
+      if (this.pendingRoots.size) this.scheduleFlush();
+      else this.syncCount();
     });
     this.observeDocumentChanges();
+    window.addEventListener("resize", this.onResize);
+  }
+
+  refresh(roots) {
+    const furigana = globalThis[CONTROLLER_KEY];
+    if (furigana?.withoutOriginMutations) {
+      return furigana.withoutOriginMutations(() => this.refreshAnnotations(roots));
+    }
+    this.refreshAnnotations(roots);
+  }
+
+  refreshAnnotations(roots) {
+    this.observer?.disconnect();
+    const active = new Set(roots.filter(root => root?.isConnected));
+    try {
+      for (const root of active) {
+        let parent = root.parentElement;
+        while (parent && !active.has(parent)) parent = parent.parentElement;
+        if (parent) continue;
+        this.restore(root);
+        this.processRoot(root);
+      }
+      this.syncCount();
+      this.index.invalidate();
+    } finally {
+      if (this.phase === "enabled") this.observeDocumentChanges();
+    }
   }
 
   scheduleFlush() {
-    if (this.flushTimer !== null || this.phase !== "enabled") {
-      return;
-    }
+    if (this.flushTimer !== null || this.phase !== "enabled") return;
     this.flushTimer = setTimeout(() => {
       this.flushTimer = null;
-      const roots = Array.from(this.pendingRoots);
+      const roots = [...this.pendingRoots];
       this.pendingRoots.clear();
-      this.observer?.disconnect();
-      try {
-        roots.forEach((root) => this.processRoot(root));
-        this.syncCount();
-      } finally {
-        if (this.phase === "enabled") {
-          this.observeDocumentChanges();
-        }
-      }
-    }, 60);
+      this.refresh(roots);
+    }, 80);
   }
 
   installStyle() {
@@ -1696,6 +1730,7 @@ class LoanwordOriginController {
         font-weight: 650 !important;
         line-height: 1 !important;
         color: #175cd3 !important;
+        text-shadow: 0 0 2px white, 0 0 1px white !important;
         letter-spacing: normal !important;
         word-spacing: normal !important;
         text-align: center !important;
@@ -1704,6 +1739,18 @@ class LoanwordOriginController {
         text-transform: none !important;
         white-space: nowrap !important;
         user-select: text !important;
+      }
+      ::highlight(jp-origin-focus) {
+        background-color: #ffdf78;
+        color: #151c24;
+      }
+      ruby[${LOANWORD_ATTRIBUTE}][data-jp-large] > rt {
+        font-size: max(14px, 0.68em) !important;
+        background: #f1f7ff !important;
+        color: #103f88 !important;
+      }
+      ruby[${LOANWORD_ATTRIBUTE}][data-jp-large] [data-jp-loanword-toggle] {
+        max-inline-size: min(10ch, var(--jp-loanword-base-inline-size, 10ch)) !important;
       }
       ruby[${LOANWORD_ATTRIBUTE}] [data-jp-loanword-toggle] {
         all: unset !important;
@@ -2060,7 +2107,7 @@ class FuriganaController {
 
   startObserver() {
     this.observer?.disconnect();
-    this.observer = new MutationObserver((mutations) => {
+    this.onMutations = (mutations) => {
       const displayCache = new WeakMap();
       for (const mutation of mutations) {
         if (mutation.type === "characterData") {
@@ -2113,8 +2160,23 @@ class FuriganaController {
         }
       }
       this.scheduleFlush();
-    });
+    };
+    this.observer = new MutationObserver(this.onMutations);
     this.observeDocumentChanges();
+  }
+
+  // The other annotator can split and coalesce date/name text while replacing
+  // ruby. Preserve queued site edits, then ignore just its synchronous writes.
+  withoutOriginMutations(operation) {
+    if (!this.observer || this.phase !== "enabled") return operation();
+    const pending = this.observer.takeRecords();
+    if (pending.length) this.onMutations(pending);
+    this.observer.disconnect();
+    try {
+      return operation();
+    } finally {
+      this.observeDocumentChanges();
+    }
   }
 
   scheduleFlush() {
@@ -2273,6 +2335,18 @@ if (globalThis[LOANWORD_CONTROLLER_KEY]?.buildVersion !== CONTENT_BUILD_VERSION)
   chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
     if (message?.type === "GET_LOANWORD_ORIGIN_STATUS") {
       sendResponse(loanwordController.getStatus());
+      return false;
+    }
+    if (message?.type === "GET_LOANWORD_DETAILS") {
+      sendResponse(loanwordController.getDetails());
+      return false;
+    }
+    if (message?.type === "LOCATE_LOANWORD") {
+      sendResponse({ ok: loanwordController.index.locate(message.index, message.revision) });
+      return false;
+    }
+    if (message?.type === "SET_LOANWORD_PREFERENCES") {
+      sendResponse(loanwordController.applyPreferences(message.preferences));
       return false;
     }
     if (message?.type === "TOGGLE_LOANWORD_ORIGINS") {

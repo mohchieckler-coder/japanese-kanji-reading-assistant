@@ -5,6 +5,20 @@ const statusElement = document.getElementById("status");
 const toggleButton = document.getElementById("toggle");
 const loanwordOriginButton = document.getElementById("toggle-loanword-origins");
 const loanwordOriginStatusElement = document.getElementById("loanword-origin-status");
+const wordPanel = document.getElementById("loanword-details");
+const wordStats = document.getElementById("loanword-stats");
+const wordList = document.getElementById("loanword-list");
+const wordPosition = document.getElementById("loanword-position");
+const wordFeedback = document.getElementById("loanword-feedback");
+const wordPreferences = document.getElementById("loanword-preferences");
+const unknownOnly = document.getElementById("loanword-unknown-only");
+const previousWord = document.getElementById("loanword-prev");
+const nextWord = document.getElementById("loanword-next");
+const wordControls = {
+  large: document.getElementById("loanword-large"),
+  brands: document.getElementById("loanword-brands"),
+  components: document.getElementById("loanword-components")
+};
 const openOptionsButton = document.getElementById("open-options");
 const translationStatusElement = document.getElementById("translation-status");
 const translationBadgeElement = document.getElementById("translation-badge");
@@ -24,6 +38,12 @@ let localeFeedbackRevision = 0;
 let localeSelectionRevision = 0;
 let toggleOperationBusy = false;
 let loanwordOperationBusy = false;
+let wordDetails = null;
+let wordItems = [];
+let wordCursor = -1;
+let wordRequest = 0;
+let wordPolling = null;
+let wordBusy = false;
 
 function normalizeLocale(value) {
   return i18n?.normalizeLocale(value) || "zh-CN";
@@ -168,6 +188,205 @@ function renderLoanwordOrigins() {
   }
 }
 
+function setWordFeedback(key = "") {
+  wordFeedback.dataset.key = key;
+  wordFeedback.textContent = key ? t(key) : "";
+  wordFeedback.hidden = !key;
+}
+
+function showWordPosition() {
+  const format = new Intl.NumberFormat(currentLocale);
+  wordPosition.textContent = wordCursor < 0
+    ? t("popup.words.results", { count: format.format(wordItems.length) })
+    : `${format.format(wordCursor + 1)} / ${format.format(wordItems.length)}`;
+  previousWord.disabled = nextWord.disabled = wordItems.length === 0;
+}
+
+function createWordRow(item, position) {
+  const row = document.createElement("button");
+  row.type = "button";
+  row.dataset.index = String(item.index);
+  row.dataset.kind = item.kind;
+  if (position === wordCursor) row.setAttribute("aria-current", "location");
+  const surface = document.createElement("span");
+  surface.lang = "ja";
+  surface.textContent = item.surface;
+  const annotation = document.createElement("span");
+  annotation.textContent = item.annotation || t("popup.words.unknown");
+  row.append(surface, annotation);
+  const tags = [];
+  if (["contextual", "brand", "components", "cited", "proper"].includes(item.kind)) {
+    tags.push(t("popup.words.kind." + item.kind));
+  }
+  if (!item.inArticle) tags.push(t("popup.words.outside"));
+  if (item.listOnly) tags.push(t("popup.words.listOnly"));
+  else if (item.folded) tags.push(t("popup.words.folded"));
+  if (tags.length) {
+    const note = document.createElement("small");
+    note.textContent = tags.join(" · ");
+    row.append(note);
+  }
+  return row;
+}
+
+function renderWordList() {
+  if (!wordDetails) return;
+  const { items } = wordDetails;
+  const unknown = items.filter(item => item.kind === "unknown");
+  document.getElementById("loanword-unknown-label").textContent = t("popup.words.filter", {
+    count: unknown.length.toLocaleString(currentLocale)
+  });
+  const candidates = unknownOnly.checked ? unknown : items;
+  const current = wordItems[wordCursor];
+  wordItems = [...candidates.filter(item => item.inArticle), ...candidates.filter(item => !item.inArticle)];
+  if (current) {
+    // A dynamic page may append items after the reader has started stepping
+    // through the list. Keep the cursor only if it still points at the same word.
+    wordCursor = wordItems.findIndex(item => item.index === current.index &&
+      item.surface === current.surface && item.annotation === current.annotation);
+  }
+  const focused = wordList.contains(document.activeElement) ? document.activeElement.dataset.index : null;
+  const scrollTop = wordList.scrollTop;
+  const rows = document.createDocumentFragment();
+  wordItems.forEach((item, position) => rows.append(createWordRow(item, position)));
+  if (!wordItems.length) {
+    const empty = document.createElement("p");
+    empty.textContent = t(unknownOnly.checked ? "popup.words.noUnknown" : "popup.words.empty");
+    rows.append(empty);
+  }
+  wordList.replaceChildren(rows);
+  wordList.scrollTop = scrollTop;
+  if (focused != null) {
+    const position = wordItems.findIndex(item => String(item.index) === focused);
+    wordList.children[position]?.focus({ preventScroll: true });
+  }
+  showWordPosition();
+}
+
+function renderWordPanel() {
+  if (!wordDetails) return;
+  wordPanel.hidden = false;
+  previousWord.value = t("popup.words.prev");
+  nextWord.value = t("popup.words.next");
+  const metrics = [
+    ["article", wordDetails.articleCount], ["unique", wordDetails.uniqueCount],
+    ["outside", wordDetails.outsideCount], ["folded", wordDetails.foldedCount],
+    ["listOnly", wordDetails.listOnlyCount]
+  ];
+  wordStats.replaceChildren(...metrics.map(([key, value]) => {
+    const field = document.createElement("span");
+    field.dataset.metric = key;
+    field.textContent = t("popup.words." + key) + " " + (value ?? 0).toLocaleString(currentLocale);
+    return field;
+  }));
+  for (const [key, control] of Object.entries(wordControls)) {
+    control.checked = Boolean(wordDetails.preferences[key]);
+  }
+  setWordFeedback(wordFeedback.dataset.key);
+  renderWordList();
+}
+
+function clearWordPanel() {
+  ++wordRequest;
+  clearInterval(wordPolling);
+  wordPolling = null;
+  wordBusy = false;
+  wordPreferences.disabled = false;
+  wordDetails = null;
+  wordItems = [];
+  wordCursor = -1;
+  wordPanel.hidden = true;
+  unknownOnly.checked = false;
+  wordList.replaceChildren();
+  setWordFeedback();
+}
+
+// Vocabulary comes only from the active page. Never persist article text.
+async function loadWordDetails(preferences = null) {
+  const request = ++wordRequest;
+  wordBusy = true;
+  if (preferences) wordPreferences.disabled = true;
+  try {
+    const details = preferences
+      ? await sendTabMessage("SET_LOANWORD_PREFERENCES", { preferences })
+      : await sendTabMessage("GET_LOANWORD_DETAILS");
+    if (request !== wordRequest) return;
+    if (!details?.enabled || !Array.isArray(details.items)) {
+      // Older content scripts may support status messages only.
+      if (wordDetails) updateLoanwordOriginState({ phase: "idle" });
+      return;
+    }
+    wordDetails = details;
+    loanwordOriginState = { phase: "enabled", count: details.count, revision: details.revision };
+    renderLoanwordOrigins();
+    setWordFeedback();
+    renderWordPanel();
+  } catch {
+    if (request !== wordRequest) return;
+    setWordFeedback("popup.words.refreshFailed");
+    if (preferences) renderWordPanel();
+  } finally {
+    if (request === wordRequest) {
+      wordBusy = false;
+      wordPreferences.disabled = false;
+    }
+  }
+}
+
+async function pollWordStatus() {
+  if (document.hidden || wordBusy || loanwordOperationBusy || loanwordOriginState.phase !== "enabled") return;
+  const request = wordRequest;
+  const status = await readLoanwordOriginStatus();
+  if (request !== wordRequest || loanwordOperationBusy || document.hidden) return;
+  if (status?.phase !== "enabled" || status.revision !== wordDetails?.revision ||
+      status.count !== loanwordOriginState.count) {
+    updateLoanwordOriginState(status);
+  }
+}
+
+async function locateWord(position) {
+  if (!wordDetails || wordBusy || loanwordOperationBusy || !wordItems.length) return;
+  const item = wordItems[position];
+  if (!item) return;
+  const request = ++wordRequest;
+  try {
+    const response = await sendTabMessage("LOCATE_LOANWORD", {
+      index: item.index, revision: wordDetails.revision
+    });
+    if (request !== wordRequest || wordItems[position] !== item) return;
+    if (!response?.ok) throw new Error();
+    setWordFeedback();
+    wordList.children[wordCursor]?.removeAttribute("aria-current");
+    wordCursor = position;
+    const row = wordList.children[position];
+    row.setAttribute("aria-current", "location");
+    row.scrollIntoView({ block: "nearest" });
+    showWordPosition();
+  } catch {
+    if (request !== wordRequest || wordItems[position] !== item) return;
+    await loadWordDetails();
+    if (wordDetails) setWordFeedback("popup.words.locateFailed");
+  }
+}
+
+unknownOnly.addEventListener("change", () => {
+  wordCursor = -1;
+  wordList.scrollTop = 0;
+  setWordFeedback();
+  renderWordList();
+});
+wordList.addEventListener("click", event => {
+  const row = event.target.closest("button[data-index]");
+  if (row) void locateWord(wordItems.findIndex(item => String(item.index) === row.dataset.index));
+});
+previousWord.addEventListener("click", () => void locateWord(wordCursor <= 0 ? wordItems.length - 1 : wordCursor - 1));
+nextWord.addEventListener("click", () => void locateWord((wordCursor + 1) % wordItems.length));
+wordPreferences.addEventListener("change", () => {
+  const preferences = Object.fromEntries(Object.entries(wordControls).map(([key, input]) => [key, input.checked]));
+  void loadWordDetails(preferences);
+});
+document.addEventListener("visibilitychange", pollWordStatus);
+
 function renderTranslation() {
   translationBadgeElement.classList.remove("ready");
   translationStatusElement.title = "";
@@ -228,6 +447,7 @@ function applyLocale(locale) {
   renderStaticText();
   renderFurigana();
   renderLoanwordOrigins();
+  renderWordPanel();
   renderTranslation();
   renderOpenOptions();
   renderLocaleFeedback();
@@ -241,6 +461,12 @@ function updateFuriganaState(status) {
 function updateLoanwordOriginState(status) {
   loanwordOriginState = status || { phase: "ready" };
   renderLoanwordOrigins();
+  if (loanwordOriginState.phase !== "enabled") {
+    clearWordPanel();
+    return;
+  }
+  if (wordPolling === null) wordPolling = setInterval(pollWordStatus, 1800);
+  void loadWordDetails();
 }
 
 function showLocaleFeedback(key, params, kind = "success") {
@@ -275,8 +501,8 @@ function renderVersionMismatch() {
   return true;
 }
 
-function sendTabMessage(type) {
-  return chrome.tabs.sendMessage(activeTabId, { type });
+function sendTabMessage(type, payload = {}) {
+  return chrome.tabs.sendMessage(activeTabId, { type, ...payload });
 }
 
 async function injectContentScript(loanwordsOnly = false) {
