@@ -1,0 +1,22 @@
+{
+  "sotokoto-online.jp": ".post_content",
+  "greenz.jp": ".article-content",
+  "www.homes.co.jp": ".articleBody .box",
+  "www.tokyoupdates.metro.tokyo.lg.jp": ".article__body",
+  "www.kyoto-u.ac.jp": ".node__content",
+  "www.waseda.jp": ".post-body",
+  "www.titech.ac.jp": "#mainIn .section",
+  "www.tus.ac.jp": ".sys-info__detail-cms",
+  "www.gizmodo.jp": "article [class*=\"article_pArticle_Body\"]",
+  "k-tai.watch.impress.co.jp": ".main-contents",
+  "news.mynavi.jp": "#js-articleBody",
+  "www.zaikei.co.jp": "#article_body_weblio",
+  "www.parasapo.tokyo": ".single-content",
+  "baseballking.jp": ".entry-content",
+  "basketballking.jp": ".entryContent",
+  "www.jva.or.jp": ".l-contents-inner",
+  "developers.cyberagent.co.jp": ".entry-content",
+  "engineering.mercari.com": ".page-content",
+  "tech.layerx.co.jp": ".entry-content",
+  "techblog.lycorp.co.jp": ".post_content_wrap .content"
+}

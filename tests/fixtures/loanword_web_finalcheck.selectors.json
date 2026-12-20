@@ -1,0 +1,8 @@
+{
+  "www.meiji.ac.jp": ".mainContent",
+  "engineering.mercari.com": ".page-content",
+  "sotokoto-online.jp": ".post_content",
+  "baseballking.jp": ".entry-content",
+  "basketballking.jp": ".entryContent",
+  "www.gizmodo.jp": "article [class*=\"article_pArticle_Body\"]"
+}

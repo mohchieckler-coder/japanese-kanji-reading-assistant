@@ -1417,7 +1417,10 @@ class LoanwordOriginController {
       const node = walker.currentNode;
       const parent = node.parentElement;
       this.index.rows.delete(node);
-      if (KATAKANA_CANDIDATE_PATTERN.test(node.data) && !isPageChromeElement(parent) &&
+      // An inline element can contain only the separator or voicing
+      // mark. Include it in adjacency checks, but never bridge links.
+      if ((KATAKANA_CANDIDATE_PATTERN.test(node.data) || /^[・･－\u3099\u309a]$/u.test(node.data))
+          && !isPageChromeElement(parent) &&
           !parent.closest(LOANWORD_SKIPPED_SELECTOR) && !isLoanwordElementHidden(parent)) nodes.push(node);
     }
     const displays = new WeakMap();
@@ -1625,7 +1628,9 @@ class LoanwordOriginController {
           if (mutation.type === "attributes" || owner.closest("rt")) continue;
           owner = owner.closest("ruby").parentElement;
         }
-        if (owner.closest("script,style,textarea,select,code,pre,svg,math,[contenteditable=true]")) continue;
+        // A void input has no text to annotate. Its caret/style changes
+        // must not reprocess the surrounding article and detach open toggles.
+        if (owner.closest("script,style,input,textarea,select,code,pre,svg,math,[contenteditable=true]")) continue;
         const added = Array.from(mutation.addedNodes);
         const changed = [...added, ...mutation.removedNodes];
         if (changed.length && changed.every(node => node.nodeType === Node.ELEMENT_NODE &&

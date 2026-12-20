@@ -1,0 +1,7 @@
+{
+  "news.mynavi.jp": "#js-articleBody",
+  "techblog.zozo.com": ".entry-content",
+  "greenz.jp": ".article-content",
+  "www.kyoto-u.ac.jp": ".node__content",
+  "www.jfa.jp": "#main-colum .news-area"
+}

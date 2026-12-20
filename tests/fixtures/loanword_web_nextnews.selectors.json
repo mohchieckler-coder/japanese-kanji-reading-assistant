@@ -1,0 +1,17 @@
+{
+  "car.watch.impress.co.jp": ".main-contents",
+  "developers.cyberagent.co.jp": ".entry-content",
+  "www.parasapo.tokyo": ".single-content",
+  "news.mynavi.jp": "#js-articleBody",
+  "www.gizmodo.jp": "article [class*=\"article_pArticle_Body\"]",
+  "greenz.jp": ".article-content",
+  "ai.watch.impress.co.jp": ".main-contents",
+  "www.jfa.jp": "#main-colum .news-area",
+  "basketballking.jp": ".entryContent",
+  "sotokoto-online.jp": ".post_content",
+  "colocal.jp": ".p-post__richtext",
+  "www.kyoto-u.ac.jp": ".node__content",
+  "engineering.mercari.com": ".page-content",
+  "baseballking.jp": ".entry-content",
+  "www.waseda.jp": ".post-body"
+}

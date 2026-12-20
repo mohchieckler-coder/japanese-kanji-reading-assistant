@@ -15,6 +15,7 @@ const unknownOnly = document.getElementById("loanword-unknown-only");
 const previousWord = document.getElementById("loanword-prev");
 const nextWord = document.getElementById("loanword-next");
 const wordControls = {
+  abbreviations: document.getElementById("loanword-abbreviations"),
   large: document.getElementById("loanword-large"),
   brands: document.getElementById("loanword-brands"),
   components: document.getElementById("loanword-components")
@@ -215,6 +216,9 @@ function createWordRow(item, position) {
   annotation.textContent = item.annotation || t("popup.words.unknown");
   row.append(surface, annotation);
   const tags = [];
+  if (item.kind === "abbreviation" && item.expansion) {
+    tags.push(t("popup.words.kind.abbreviation", { full: item.expansion }));
+  }
   if (["contextual", "brand", "components", "cited", "proper"].includes(item.kind)) {
     tags.push(t("popup.words.kind." + item.kind));
   }

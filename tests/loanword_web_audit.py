@@ -255,6 +255,14 @@ def replay(fixture, stage):
     validate_corpus(sources, corpus)
     expected = fixture["expected"]
     excluded = {w: k for k, words in fixture["excluded"].items() for w in words}
+    # A homograph can have a different donor in different articles.
+    # Overrides may only narrow the reference set. Never add a new target.
+    contextual = fixture.get("contextual_expected", {})
+    assert contextual.keys() <= corpus.keys()
+    for sid, overrides in contextual.items():
+        assert overrides.keys() <= {w for _, _, w in sample(corpus[sid])}
+        for term, value in overrides.items():
+            assert value and set(value.split("|")) <= set(expected[term].split("|"))
     vocabulary = [*expected, *excluded, *fixture["uncertain"]]
     observed = {w for ps in corpus.values() for _, _, w in sample(ps)}
     assert len(vocabulary) == len(observed) and set(vocabulary) == observed
@@ -277,8 +285,9 @@ def replay(fixture, stage):
             if errors:
                 raise RuntimeError(f"{sid} page errors: {errors}")
             results = []
+            references = expected | contextual.get(sid, {})
             for i, start, word in sample(ps):
-                row = classify(labels[i], start, word, expected, excluded)
+                row = classify(labels[i], start, word, references, excluded)
                 results.append({"page": sid, "paragraph": i, "offset": start, **row})
             pages[sid] = counts(results)
             by_group[source["group"]].extend(results)

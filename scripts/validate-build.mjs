@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -55,6 +56,14 @@ for (const file of requiredThirdPartyFiles) {
   if (!existsSync(path) || statSync(path).size === 0) {
     throw new Error(`Missing or empty third-party notice artifact: ${file}`);
   }
+}
+
+// Require the entire license of the dictionary used for corroboration.
+const notices = readFileSync(join(output, "THIRD_PARTY_NOTICES.md"), "utf8").replace(/\r\n/g, "\n");
+const licenseText = notices.split("## UniDic BSD license\n\n\x60\x60\x60text\n")[1]?.split("\n\x60\x60\x60")[0];
+if (!licenseText || createHash("sha256").update(licenseText).digest("hex") !==
+    "f0643f400430fce1f81f146166c77510d2aa4bfa9479c20785b183bce6658c90") {
+  throw new Error("Missing or altered UniDic BSD license");
 }
 
 const manifest = JSON.parse(readFileSync(join(output, "manifest.json"), "utf8"));

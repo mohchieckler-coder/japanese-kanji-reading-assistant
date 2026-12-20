@@ -14,6 +14,11 @@ FIXTURE = """
 <p id="mixed">通信キャリアの回線。経済ブロックを作る。2コマの授業。</p>
 <p id="danish">デンマーク語で「ヒュッゲ（Hygge）」を知った。</p><p id="reuse">ヒュッゲを表す。</p>
 <p id="brand">レゴ®︎シリアスプレイ®︎</p>
+<p id="legacy">テレビでプロ選手とインフラを紹介。テック企業のコンサル業務。</p>
+<p id="dots">ｱｸｾｽ･<b>ﾎﾟｲﾝﾄ</b>とソフトウェア<span>・</span>エンジニア。</p>
+<p id="short">📷 ｽﾏ<strong>ﾎ</strong>でアプリ、スクショ。</p>
+<p id="poly">技術スタックを選ぶ。雪で車がスタックした。</p>
+<p id="term">パフォーマンス・チューニングとデータモデリング</p>
 <p id="width">ｺﾝﾋﾟｭｰﾀｰ と ﾃﾞｰﾀﾍﾞｰｽ</p>
 <p id="split">コンピュー<strong>ター</strong>とニュース</p>
 <p id="block">コンピュー<br>ターとコンピュー<a href="#main">ター</a></p>
@@ -21,7 +26,7 @@ FIXTURE = """
 <p id="dark">ワークショップとフガフガ</p>
 <h2>私のグローバルキャリアデザインを考える</h2>
 <p id="hidden" hidden>アドバイス</p>
-<textarea>ニュース</textarea><code>ニュース</code><p contenteditable>ニュース</p>
+<input id="search" value="ニュース"><textarea>ニュース</textarea><code>ニュース</code><p contenteditable>ニュース</p>
 </article><footer>プログラム</footer>
 """
 RUBY = "ruby[data-jp-loanword-origin]"
@@ -45,7 +50,7 @@ def main():
             setTimeout(()=>resolve(null),1500);
           });
           window.clicks=0;
-          document.querySelector('strong').onclick=()=>clicks++;
+          document.querySelector('#split strong').onclick=()=>clicks++;
         }""")
         original = page.locator("article").inner_html()
         page.add_script_tag(path=str(DIST / "content.js"))
@@ -59,11 +64,34 @@ def main():
         status = call("ENABLE_LOANWORD_ORIGINS")
         assert status["enabled"], status
         assert origins("#main") == ["career", "block", "parts"], origins("#main")
+        assert origins("#short") == ["smartphone", "application", "screenshot"]
+        assert origins("#poly") == ["stack", "stuck"]
+        assert origins("#term") == ["performance tuning", "data modeling"]
+        short = [i for i in call()["items"] if i["kind"] == "abbreviation"]
+        assert [i["expansion"] for i in short] == [
+            "テレビジョン", "プロフェッショナル", "インフラストラクチャー",
+            "テクノロジー", "コンサルティング", "スマートフォン",
+            "アプリケーションソフト", "スクリーンショット"]
+        assert origins("#legacy") == ["television", "professional", "infrastructure", "tech", "consulting"]
+        assert origins("#dots") == ["access point", "software engineer"], origins("#dots")
+        call("SET_LOANWORD_PREFERENCES", preferences={"abbreviations": False})
+        assert origins("#legacy") == [] and origins("#dots") == ["access point", "software engineer"]
+        assert origins("#short") == [] and origins("#poly") == ["stack", "stuck"]
+        call("SET_LOANWORD_PREFERENCES", preferences={"abbreviations": True})
+        assert origins("#short") == ["smartphone", "application", "screenshot"]
+        assert origins("#legacy") == ["television", "professional", "infrastructure", "tech", "consulting"]
         assert origins("#width") == ["computer", "database"], origins("#width")
         assert not any(origins(sel) for sel in ["#block", "#mixed", "#danish", "#hidden",
                                                  "nav", "code", "textarea", "[contenteditable]"])
         assert origins("#reuse") == ["（丁）hygge"]
         assert origins("#brand") == ["LEGO", "SERIOUS PLAY"]
+        # A sibling input is an atomic, non-annotatable element. Caret
+        # styling must not replace the entire article or detach its toggles.
+        stable = page.locator("#width ruby").first.element_handle()
+        page.locator("#search").evaluate("e=>e.style.caretColor='transparent'")
+        page.wait_for_timeout(220)
+        assert stable.evaluate("e=>e.isConnected"), "input style replaced unrelated annotations"
+        page.locator("#search").evaluate("e=>e.removeAttribute('style')")
         details = call()
         assert details["count"] == details["articleCount"] + details["outsideCount"]
         assert details["outsideCount"] == 1, details

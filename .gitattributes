@@ -1,0 +1,18 @@
+# Match the line endings of text assets packaged in 2.8.1 on every checkout.
+/src/icons/icon.svg text eol=lf
+/src/options.css text eol=lf
+/src/options.html text eol=lf
+/src/options.js text eol=lf
+/src/options-i18n.js text eol=crlf
+/src/popup.css text eol=lf
+/src/popup.html text eol=crlf
+/src/popup.js text eol=crlf
+/THIRD_PARTY_NOTICES.md text eol=crlf
+/third_party_licenses/async/LICENSE text eol=lf
+/third_party_licenses/doublearray/LICENSE.txt text eol=lf
+/third_party_licenses/jmdict/*.txt text eol=crlf
+/third_party_licenses/jmdict/*.md text eol=crlf
+/third_party_licenses/kuromoji/LICENSE-2.0.txt text eol=lf
+/third_party_licenses/kuromoji/NOTICE.md text eol=lf
+/third_party_licenses/lodash/LICENSE text eol=lf
+/third_party_licenses/zlibjs/LICENSE text eol=lf

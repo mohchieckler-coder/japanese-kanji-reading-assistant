@@ -1,3 +1,5 @@
+import { legacyClipping } from "./data/loanword-clippings.mjs";
+import { domainTerm, localSentence } from "./loanword-domains.mjs";
 import {
   JMDICT_LOANWORD_ORIGINS,
   JMDICT_LOANWORD_ORIGIN_METADATA
@@ -271,6 +273,7 @@ const CURATED_SURFACES = new Set(
 const GENERATED_SURFACE_BLOCKLIST = new Set([
   // Common homographs whose source form or immediate donor language cannot be
   // selected safely from spelling alone.
+  "スタック",
   "ウイルス",
   "ウィルス",
   "アル",
@@ -414,15 +417,19 @@ function hasSafeKatakanaBoundaries(text, start, end, context) {
 // Fold only kana width and voiced pairs. Never normalize the whole page:
 // NFKC would also change symbols, fractions and other unrelated characters.
 // The map stores UTF-16 boundaries, including both units of a surrogate pair.
+// A fullwidth minus is sometimes used inside a katakana word for
+// the long-vowel mark. Keep its original text and UTF-16 position.
+const LONG_VOWEL = /(?<=[ァ-ヺｦ-ﾟ])－(?=[ァ-ヺｦ-ﾟ])/gu;
 const KANA_FOLD = /[ァ-ヺｦ-ﾝ][\u3099\u309aﾞﾟ]|[･ｦ-ﾟ]/gu;
 
 function matchView(original) {
+  const kana = original.replace(LONG_VOWEL, "ー");
   if (!/[･ｦ-ﾟ\u3099\u309a]/u.test(original)) {
-    return { text: original, original, offsets: null };
+    return { text: kana, original, offsets: null };
   }
   const offsets = [0];
   let cursor = 0;
-  const text = original.replace(KANA_FOLD, (part, start) => {
+  const text = kana.replace(KANA_FOLD, (part, start) => {
     while (cursor < start) offsets.push(++cursor);
     const folded = part.normalize("NFKC");
     for (let i = 1; i <= folded.length; i += 1) {
@@ -436,13 +443,38 @@ function matchView(original) {
 }
 
 function foldContext(value) {
-  return typeof value === "string" ? value.replace(KANA_FOLD, (s) => s.normalize("NFKC")) : "";
+  return typeof value === "string" ? value.replace(LONG_VOWEL, "ー").replace(KANA_FOLD, (s) => s.normalize("NFKC")) : "";
 }
 
 const PROFESSIONAL_CONTEXT_BEFORE = /(?:元|現役|女子|男子|若手|トップ|ベテラン|アマ(?:チュア)?(?:から)?|職業)$/u;
-const PROFESSIONAL_CONTEXT_AFTER = /^(?:野球|スポーツ|選手|契約|入り|転向|棋士|レス|ゴルファー|テニス|サッカー|ボクサー|レーサー|リーグ|チーム|コーチ|仕様|版|向け|用|並み|級|として|にな(?:る|った)|の(?:世界|仕事|選手)|が(?:参加|出場|指導)|を(?:目指|育成))/u;
+const PROFESSIONAL_CONTEXT_AFTER = /^(?:化|生活|人生|経験|歴|通算|デビュー|である|初勝利|初出場|初得点|初登板|初安打|初優勝|野球|スポーツ|選手|契約|入り|転向|棋士|レス|ゴルファー|テニス|サッカー|ボクサー|レーサー|リーグ|チーム|コーチ|仕様|版|向け|用|並み|級|として|にな(?:る|った)|の(?:世界|仕事|選手)|が(?:参加|出場|指導)|を(?:目指|育成))/u;
 
 function lacksRequiredLoanwordContext(text, surface, start, end, context = {}) {
+  // Avoid mapping the generic final or first element of a named phrase
+  // as though it were a complete occurrence in running prose.
+  const left = context.prefix.slice(-32) + text.slice(Math.max(0, start - 32), start);
+  const right = text.slice(end, end + 32) + context.suffix.slice(0, 32);
+  if (context.hideClippings && legacyClipping(surface)) return true;
+  // The dictionary entry also resembles the name Axel and a skating jump.
+  // Only the contextual accelerator sense may be used for this spelling.
+  if (surface === "アクセル") return true;
+  if (surface === "フィギュア" || surface === "リンク") {
+    const local = localSentence(left, surface, right);
+    if (surface === "リンク" && /(?:リンク(?:へ向か|に立|で練習|を滑|に降り|で滑)|氷上|氷面|スケート|滑走)/u.test(local)
+        && !/(?:URL|ページ|サイト|クリック|参照|接続|関連|リンク先)/iu.test(local)) return true;
+    // Resolve the sporting sense even when clips are off so we never
+    // fall back to the unrelated collectible-figure annotation.
+    if (surface === "フィギュア" && domainTerm(surface, left, right, true)?.kind === "abbreviation") return true;
+  }
+  if (surface === "フォー" && /[ァ-ヺー]・$/u.test(left) && /^・[ァ-ヺー]/u.test(right)) return true;
+  if (surface === "ポン" && !/麻雀|マージャン|面子|対子|副露|ツモ|鳴き牌|牌を/u.test(left + right)) return true;
+  if (surface === "ビス" && /[ァ-ヺー][A-Za-z]$/u.test(left)) return true;
+  if (/^(?:ブック|ビジョン)$/u.test(surface) && /[ァ-ヺー]+・$/u.test(left) && /^・[ァ-ヺー]+/u.test(right)) return true;
+  if (/^(?:パウ|オリンピック)$/u.test(surface) && /^・[ァ-ヺー]{2,}/u.test(right)) return true;
+  if (/^(?:カルチョ|スタジアム)$/u.test(surface) && /[ァ-ヺー]{2,}・$/u.test(left)) return true;
+  if (surface === "エリア" && /[ァ-ヺー]+・$/u.test(left)) return true;
+  if (surface === "システム" && /[「『][ァ-ヺー]+・$/u.test(left) && /^[」』]/u.test(right)) return true;
+  if (/^・[ァ-ヺー]{3,}/u.test(right) && /マスコット|公式キャラクター|目が|の顔|愛称/u.test(context.paragraph)) return true;
   // マルク・ブロック refers to Marc Bloch, not the German currency.
   if (surface === "マルク" && /^[・\s]+ブロック/u.test(text.slice(end) + context.suffix)) {
     return true;
@@ -469,20 +501,20 @@ function lacksRequiredLoanwordContext(text, surface, start, end, context = {}) {
 // Check the current occurrence, including across a safe inline boundary.
 // A positive cue elsewhere in the paragraph cannot license its homograph.
 const LOCAL_CUES = new Map([
-  ["リスト", [/(?:再生|購読|連絡先|参加者|配信|候補|商品|在庫|チェック)$/, /^を(?:開|作成|更新|表示|確認|保存)/]],
-  ["ベース", [/(?:依頼|時間|年率|日次|現金|契約)$/, /^(?:に|として|とし)(?:した|して|、|設計|考|開発)/]],
+  ["リスト", [/(?:再生|購読|連絡先|参加者|配信|候補|商品|在庫|許可|拒否|登録|一覧|除外|連絡|検索結果|インスタンスの|チェック)$/, /^を(?:開|作成|更新|表示|確認|保存)/]],
+  ["ベース", [/(?:依頼|時間|年率|日次|現金|契約|履歴|実績|推論|売上|売上高|金額|年収|月次|週次|年間|円|画像|知識|音楽を|[A-Za-z0-9]{3,})$/, /^(?:に(?:し|、|設計|考|開発|ある|なる|なって|部員)|として|とする|となる|とした)/]],
   ["パン", [/(?:焼きたての|焼き菓子や|朝食の|小麦の|食|菓子|焼いた)$/, /^(?:を(?:焼|食|つく|作)|屋|生地|粉)/]],
-  ["リード", [/[0-9０-９一二三四五六七八九十]+点の$/, /^を(?:奪|広げ|守り切|縮め)/]],
-  ["グローブ", [/(?:捕手の|野球用の|手につけた)$/, /^(?:で捕球|を(?:はめ|装着))/]],
+  ["リード", [/[0-9０-９一二三四五六七八九十]+点の?$/, /^(?:を(?:奪|広げ|守|保|失|縮め|許|担当)|したまま|して迎)/]],
+  ["グローブ", [/(?:捕手の|野球の|野球用の|手につけた)$/, /^(?:で捕球|を(?:はめ|装着))/]],
   ["ロール", [/ピック[＆&]$/]],
   ["ベスト", [null, /^(?:[8８４4]|[1１][6６]|を尽く)/]],
-  ["タイム", [/(?:完走|記録|走破|自己最高)$/, /^を(?:出|計|測|記録|競|縮め|評価|比較)/]],
-  ["メイン", [null, /^(?:の(?!州)|会場|料理|画面|となる|にして)/]],
-  ["ニーズ", [/(?:顧客|市場|消費者|個別|利用者|住民)の?$/, /^(?:に(?:応|合|対応)|を(?:満た|把握|調査))/]],
-  ["リスク", [/(?:感染|経営|投資|健康|災害|発生)$/, /^(?:に(?:備|対応)|を(?:避|軽減|低減|管理|回避)|が(?:高|低))/]],
-  ["パート", [/(?:講義|研修|前半|後半|解説|演習)$/]],
+  ["タイム", [/(?:完走|記録|走破|自己最高|歓談|休憩|質問|交流|写真撮影|相談|自由|練習|試合終了|計測|通過|目標|公式|合計)$/, /^を(?:出|計|測|記録|競|縮め|評価|比較)/]],
+  ["メイン", [null, /^(?:の(?!州)|会場|料理|画面|です|でした|となる|にして|にされ|にする|に使|として(?:使|い|き|活動)|だ(?:けど|った|と|が)|は(?:肉|魚|パン|パスタ|カレー|スパゲ))/]],
+  ["ニーズ", [/(?:顧客|市場|消費者|地域|企業|自治体|個別|利用者|ユーザー|住民|相手|消費者層|多様な|新たな|潜在的な|商品の)の?$/, /^(?:に(?:応|合|対応)|を(?:満た|把握|調査|聞く|知|捉え)|が(?:確立|高ま|ある|生まれ)|の(?:増加|高まり|移り変わり|変化)|は.*(?:ある|高い))/]],
+  ["リスク", [/(?:感染|経営|投資|健康|災害|発生|侵害|事故|障害|情報漏えい|エラーの|障害の|安全性の|想定される|運用|安全|事故の|潜在的な|という)$/, /^(?:に(?:備|対応)|への対応|管理|を(?:避|最小化|軽減|減ら|低減|管理|回避|指摘|分析|評価|把握|可視化)|が(?:高|低|ある|最も|より|顕著)|の(?:評価|低減|管理|軽減|バランス))/]],
+  ["パート", [/(?:講義|研修|前半|後半|解説|演習|指標の|担当)$/]],
   ["ライン", [/(?:微妙な|境界|生産|製造|安全|合格)$/]],
-  ["レート", [/(?:為替|交換|換算|変換)$/]],
+  ["レート", [/(?:為替|交換|換算|変換|実勢|市場|金利)$/]],
   ["ミニ", [null, /^(?:解説|講座|展示|特集|企画)/]],
   ["トレーナー", [/(?:専属|担当|研修)の?$/, /^(?:として|が指導|から指導)/]]
 ]);
@@ -514,33 +546,33 @@ function contextualEntry(text, start, end, context) {
       if (/郵便|搬送|投入口|落下|煙道|鉄道|高架|ガード下|線路|警備|着用|上着|衣類|冬物|コートを(?:着|脱|羽織)|塗装|被膜|防寒|雨具/u.test(paragraph)) return null;
       return /バスケ|サッカー|フットサル|テニス|バレー|バドミントン|野球|打球|投手|打者|球場|ゴール|得点|試合|選手|大会|決勝|シュートを(?:打|決|放)/u.test(paragraph) ? entry : null;
     case "study":
-      return /対談|講演|講座|セミナー|講師|登壇|テーマ|司会|ゲスト|番組|イベント|放送|対話|会話|スピーカー|トークを聴|カンファレンス|セッション|キーノート/u.test(paragraph)
+      return /対談|講演|講座|セミナー|講師|登壇|テーマ|司会|ゲスト|番組|イベント|放送|対話|会話|スピーカー|トークを聴|トークの時間|技術トーク|トーク内容|振り返りトーク|カンファレンス|セッション|キーノート/u.test(paragraph)
         && !/帽子|料理人|調理師/u.test(paragraph) ? entry : null;
     case "tech":
       switch (text.slice(start, end)) {
         case "モード":
-          return /設定|操作|切り替|動作|表示|有効|無効/u.test(paragraph)
+          return /設定|操作|切り替|動作|表示|有効|無効|地図モード/u.test(paragraph)
             && !/流行|服飾|服装|音楽|調性|ファッション/u.test(paragraph) ? entry : null;
         case "ルート":
-          return /経路|交通|道順|配送|移動|運行|路線|走行|案内|通勤/u.test(paragraph)
+          return /経路|経由|交通|道順|配送|移動|運行|路線|走行|案内|通勤|観光|登山|ルートを(?:たど|引|設定|選択)|到着予定/u.test(paragraph)
             && !/権限|平方根|√|ディレクトリ|管理者|証明書|root/iu.test(paragraph) ? entry : null;
         case "キー":
-          return /暗号|API|押下|入力|認証|パスワード|署名|配列|キーを押/iu.test(paragraph)
+          return /暗号|API|押下|入力|認証|パスワード|署名|配列|キーを押|主キー|外部キー|キーとして|キーの値|キーと値|キーになる/iu.test(paragraph)
             && !/鳴き?|叫び?|奇声/u.test(paragraph) ? entry : null;
         case "フォーム":
           if (/洗顔|泡|ウレタン|スポンジ|投球|打撃|姿勢|走法|水泳/u.test(paragraph)) return null;
-          return /入力|登録|申し?込|送信|応募|記入|問い?合|回答|電子|アンケート|以下のフォーム|フォームから/u.test(paragraph) ? entry : null;
+          return /入力|登録|申し?込|送信|応募|記入|問い?合|回答|電子|アンケート|以下のフォーム|フォームから|フォームで質問|フォームに記入/u.test(paragraph) ? entry : null;
         case "コード":
-          return /開発|変数|実装|ソース|生成|実行|関数|文字コード|GitHub|Python|JavaScript|プログラム|認証|QR|暗証|記述/iu.test(paragraph)
+          return /開発|変数|実装|ソース|生成|実行|関数|自社コード|実コード|コード(?:で行|全体|の可読性|の保守性|を(?:書|修正|変更|実行|見|整理|生成|追加|公開|読み))|分岐|TypeScript|リファクタリング|ハンズオン|文字コード|GitHub|Python|JavaScript|コード内|TODO|プログラム|コード決済|認証|QR|暗証|記述|コーディング|Copilot/iu.test(paragraph)
             && !/電源|電線|延長|接続|配線|和音|楽器|ギター|演奏|進行|音楽/u.test(paragraph) ? entry : null;
         case "レビュー":
-          return /商品|製品|購入|投稿|評価|感想|記事|論文|査読|開発|コード|設計|変更|実装|審査/u.test(paragraph)
+          return /商品|製品|購入|投稿|評価|感想|記事|論文|査読|開発|コード|設計|変更|プルリクエスト|修正|マージ|不具合|実装|審査|依頼|導入|レビュー(?:対象|をお願い|を行|工程|担当|結果|コメント|作業|対応)|品質保証/u.test(paragraph)
             && !/舞台|公演|宝塚|歌劇|踊り/u.test(paragraph) ? entry : null;
         case "ベースライン":
           return /比較|評価|基準|測定|計測|知識|性能|モデル|精度/u.test(paragraph)
             && !/音楽|演奏|低音|楽曲|ギター/u.test(paragraph) ? entry : null;
         case "テナント":
-          return /クラウド|サーバ|契約|入居|店舗|物件|賃貸|貸主|募集|分離|Azure|Microsoft/iu.test(paragraph)
+          return /クラウド|サーバ|契約|入居|店舗|物件|賃貸|貸主|募集|分離|Kubernetes|環境|runner|基盤|各テナント|テナント(?:共有|毎に|数|を分け|分け|ごと|の共有|がいくつか)|Azure|Microsoft/iu.test(paragraph)
             && !/^(?:氏|さん|教授|著)/u.test(after) ? entry : null;
         default:
           return null;
@@ -549,8 +581,8 @@ function contextualEntry(text, start, end, context) {
       if (/通信|携帯|運搬|携行|感染|保菌|格安|回線|スマホ|スマートフォン|モバイル|端末|航空|自転車|運送|荷台|病原|端子|電荷|半導体|搬送|伝送|無症状|ウイルス|保因|キャリア波/u.test(paragraph)) {
         return null;
       }
-      return /キャリアデザイン|職業|就職|進路|仕事|働き方|転職|卒業後|将来のキャリア|キャリアを(?:築|積)/u.test(topic)
-        && /進路|就職|転職|仕事|働き|職業|自分のキャリア|キャリア(?:デザイン|を(?:考|見|築|積)|で大切|が開|について学)/u.test(paragraph)
+      return /キャリアデザイン|現役|選手生活|移籍|職業|就職|進路|仕事|働き方|転職|卒業後|将来のキャリア|キャリアを(?:築|積)/u.test(topic)
+        && /進路|就職|転職|現役|選手生活|移籍|仕事|働き|職業|自分のキャリア|キャリア(?:デザイン|を(?:考|見|築|積)|で大切|が開|について学)/u.test(paragraph)
         ? entry : null;
     case "toy":
       if (!toy || !/制作|作品|組み|作る|手に|手を|器|表す|個|選び|色|表現|積み/u.test(paragraph)) return null;
@@ -558,11 +590,15 @@ function contextualEntry(text, start, end, context) {
         || /^(?:氏|教授|著|圏|経済|す|し|さ|解除|塀|議員|選手)/u.test(after)
         || /ＳＮＳ|SNS|遮断|拒否|ブロック(?:する|した|された)|(?:経済|貿易|政治|軍事)ブロック/iu.test(paragraph)) return null;
       return entry;
-    case "software":
+    case "software": {
+      const use = localSentence(before, "ツール", after);
       // ツール also represents Tours, tour, and an animal name.
       if (/^(?:[・\s]*ド[・\s]|市|近郊|大聖堂|山羊)/u.test(after)) return null;
-      return /(?:AI|ＡＩ|開発|分析|解析|検索|翻訳|生成|編集|支援|学習|管理|診断|可視化|内製|生成AI系の)\s*$/iu.test(before)
-        || /^を(?:インストール|ダウンロード|起動|開発)/u.test(after) ? entry : null;
+      return /(?:AI|ＡＩ|開発|分析|解析|検索|翻訳|生成|編集|支援|学習|管理|診断|可視化|内製|生成AI系の|議事録|自動化|計測|補助|社内|設計|作業|監視|検査|エージェントや)\s*$/iu.test(before)
+        || /^(?:を(?:インストール|ダウンロード|起動|開発|導入|使用|利用|実行|作成|選択|活用|提供|組み合わせ|使|操作|組み込)|活用|の(?:操作|設定|使い方|実行|導入|一覧|利用|開発|提供|比較|選択|連携)|ごとの|が備わ)/u.test(after)
+        || (/開発|実装|構築|エンジニア|自動生成|生成するツール|セッション|業務|管理|設計|テスト|実行|ユーザー|アプリ|API|生成AI|コード|ソフトウェア|可視化|自動化|クラスタ|ワークフロー|セキュリティ|デバッグ|プログラム|データ|連携|ブラウザ|エージェント|コマンド|スキル|許可|画面|UI\b/iu.test(use)
+          && !/自転車|フランス|ロードレース|ツール・|ツール市|ツール大聖堂/u.test(use)) ? entry : null;
+    }
     case "lego":
       return /^\s*(?:®|シリアスプレイ)/u.test(after)
         || (toy && /発祥|デンマーク|レゴ(?:社|の(?:積み木|玩具|ブロック))/u.test(paragraph))
@@ -582,7 +618,31 @@ function contextualEntry(text, start, end, context) {
   }
 }
 
+// An unverified fallback must never reopen an existing protected word.
+const EXTRA_SENSES = new Set(["リンク", "フィギュア", "コート", "フォーム", "アクセル", "スタック", "ベース", "マラソン", "バス", "ブロック", "ドル", "クラブ", "チップ", "レビュー",
+  "イオン", "スプリント", "メジャー", "カテゴリ", "カテゴリー"]);
+function expandedEntry(text, from, to, context) {
+  const surface = text.slice(from, to);
+  if (!EXTRA_SENSES.has(surface) && (GENERATED_SURFACE_BLOCKLIST.has(surface)
+      || SURFACE_INDEX.has(surface) || CONTEXT_INDEX.has(surface))) return null;
+  const before = (context.prefix.slice(-84) + text.slice(Math.max(0, from - 84), from)).slice(-84);
+  const after = (text.slice(to, to + 84) + context.suffix.slice(0, 84)).slice(0, 84);
+  const row = domainTerm(surface, before, after, context.abbreviations);
+  if (!row) return null;
+  const countryMark = LOANWORD_LANGUAGE_MARKS[row.language];
+  if (countryMark === undefined) return null;
+  return {
+    id: "domain-" + surface + "-" + row.origin,
+    kind: row.kind || (row.cue ? "contextual" : "lexical"),
+    sourceId: row.evidence ? row.evidence + "-" + row.sequence : row.source,
+    reviewedAt: "2026-12-16", expansion: row.expansion,
+    languageCode: row.language, language: row.language, languageLabel: countryMark,
+    countryMark, origin: row.origin
+  };
+}
+
 function findCompleteCompoundPath(text, runStart, runEnd, context) {
+  if (text.slice(runStart, runEnd) === "フリーライブ") return null; // Japanese coinage for a free concert.
   // Backpointers avoid repeatedly copying long suffix arrays on large runs.
   const paths = new Map([[runEnd, { length: 0 }]]);
   for (let position = runEnd - 1; position >= runStart; position -= 1) {
@@ -634,6 +694,7 @@ function createMatch(view, from, to, entry, kind = entry.kind) {
     languageCode: entry.languageCode,
     languageLabel: entry.languageLabel,
     display: annotation,
+    ...(entry.expansion ? { expansion: entry.expansion } : {}),
     // Backward-compatible aliases make the matcher easy to consume from
     // older content-controller prototypes.
     language: entry.language,
@@ -653,6 +714,22 @@ export function getLoanwordOrigin(surface) {
   return typeof surface === "string" ? SURFACE_INDEX.get(foldContext(surface)) ?? null : null;
 }
 
+// Guard the entire spelling before word and compound lookup. A name
+// must not leave a plausible-looking annotated suffix.
+function isNamedSpan(run, before, after) {
+  if (/(?:株式会社|有限会社|合同会社|一般社団法人|一般財団法人|公益財団法人|学校法人|医療法人)[「『]?$/u.test(before)
+      || /^(?:株式会社|合同会社|有限会社|社長の)/u.test(after)) return true;
+  if (/^(?:アクター|コーチ|バスケット|サイド|ホワイト|ビル|レッド|クラブ|プロ|ユナイテッド)$/u.test(run)
+      && /[A-Z]{3,}[（(]$/u.test(before) && /^[)）]/u.test(after)) return true;
+  if (!run.includes("・")) return false;
+  return /(?:子会社|関連会社|親会社|運営会社|開発元|製造元|社名|法人名)の$/u.test(before)
+    || /[「『〈《]$/u.test(before) && /^[」』〉》](?:を設立|の代表|の創業者|の取締役|に入社|が運営|を創業|に勤務|という会社)/u.test(after)
+    || /[A-Z][a-zA-Z]+(?: [A-Z][a-zA-Z]+)+[（(]$/u.test(before) && /^[)）]/u.test(after)
+    || /^(?:氏|容疑者|さん|監督|教授|大統領|首相|議員|博士|社(?:が|の|は|を|製))/u.test(after)
+    || /(?:チーム|企業|会社|団体|銀行|ブランド|大学)名[「『]$/u.test(before)
+    || /・ジャパン$/u.test(run) && /(?:NGO|NPO|法人|企業|団体|支援|協会|財団|会社)/iu.test(before + after);
+}
+
 // Returns longest-first-at-each-position, non-overlapping matches. Offsets are
 // UTF-16 string offsets, matching DOM Text node and Range APIs.
 export function findLoanwordMatches(original, options = {}) {
@@ -668,12 +745,40 @@ export function findLoanwordMatches(original, options = {}) {
     paragraph: foldContext(options.paragraph),
     title: foldContext(options.title),
     hasDanishHygge: options.hasDanishHygge === true,
+    abbreviations: options.abbreviations === true,
+    hideClippings: options.abbreviations === false,
     brands: options.brands !== false,
     components: options.components !== false
   };
   const matches = [];
   let start = 0;
   while (start < text.length) {
+    // A middle-dot-separated professional term is eligible only if the full
+    // punctuation-bearing spelling has its own evidence. Never strip dots
+    // from arbitrary names or collapse independent words.
+    if (isKatakanaWordCharacter(text[start]) && !isKatakanaWordCharacter(text[start - 1])) {
+      const run = /^[ァ-ヺー]+(?:・[ァ-ヺー]+)*/u.exec(text.slice(start, start + 49))?.[0];
+      const dotted = run?.includes("・") && run;
+      if (run && run.length <= 48) {
+        const before = (context.prefix.slice(-42) + text.slice(Math.max(0, start - 42), start)).slice(-42);
+        const after = (text.slice(start + run.length, start + run.length + 26) + context.suffix.slice(0, 26)).slice(0, 26);
+        if (isNamedSpan(run, before, after)) {
+          start += run.length;
+          continue;
+        }
+      }
+      if (dotted && dotted.length <= 48) {
+        const end = start + dotted.length;
+        if (hasSafeKatakanaBoundaries(text, start, end, context)) {
+          const entry = expandedEntry(text, start, end, context);
+          if (entry) {
+            matches.push(createMatch(view, start, end, entry));
+            start = end;
+            continue;
+          }
+        }
+      }
+    }
     const candidates = MATCH_CANDIDATES_BY_FIRST_CHARACTER.get(text[start]) ?? [];
     const candidate = candidates.find(({ surface }) => {
       const end = start + surface.length;
@@ -691,7 +796,8 @@ export function findLoanwordMatches(original, options = {}) {
         start = runEnd;
         continue;
       }
-      const contextual = contextualEntry(text, start, runEnd, context);
+      const contextual = contextualEntry(text, start, runEnd, context) ||
+        expandedEntry(text, start, runEnd, context);
       if (contextual) {
         matches.push(createMatch(view, start, runEnd, contextual));
         start = runEnd;
@@ -717,7 +823,11 @@ export function findLoanwordMatches(original, options = {}) {
 
     const { surface, entry } = candidate;
     const end = start + surface.length;
-    matches.push(createMatch(view, start, start + surface.length, entry));
+    const clip = context.abbreviations && legacyClipping(surface);
+    const display = clip && entry.origin === clip.origin
+      ? { ...entry, kind: clip.kind, expansion: clip.expansion }
+      : entry;
+    matches.push(createMatch(view, start, start + surface.length, display));
     start = end;
   }
 

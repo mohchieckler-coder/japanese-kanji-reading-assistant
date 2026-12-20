@@ -2,9 +2,38 @@
 
 这是一个 Chrome Manifest V3 扩展。用户打开日语新闻等普通网页后，点击扩展按钮，即可在汉字上方显示日语读音，并对主动选中的词、句子或段落进行翻译。常规词使用平假名，已核实的外来词和外国人物姓名保留片假名。弹窗中的独立外来语按钮还可以为高置信片假名外来语显示其外语原词。读音和外来语词源匹配始终在浏览器本地完成；用户主动翻译时，选中文字发送到用户自行配置的 OpenAI 兼容接口，主动测试连接时则发送固定的“こんにちは”。
 
-## 2.8.0 更新
+## 2.8.1 外来语识别更新
 
 [前往官网下载并查看安装步骤](https://mohchieckler-coder.github.io/japanese-kanji-reading-assistant/#install)。已通过“加载已解压的扩展程序”安装的用户，请解压新版 ZIP，将包含 `manifest.json` 的目录里的文件覆盖到原加载目录，保持路径不变。在 `chrome://extensions` 点击“重新加载”，再刷新已打开的网页。请勿先移除扩展。
+
+[第二轮测试记录](docs/TEST-RESULTS-LOANWORD-PREVIEW2-2026-12-16.md) 包含独立盲测、回归结果和未解决问题。
+
+在“本页外来语”里可开关“缩略语”，默认开启。词表会在支持的缩略语旁显示日语全称。开关也适用于旧词表里的「テレビ」「プロ」「インフラ」「インフレ」「デフレ」「ゲネプロ」。出现歧义时结合局部语境区分，如「インカム」表示通话设备时才显示 intercom。识别在本地进行，不读取翻译密钥。
+
+[词条选择和语境规则](src/loanword-domains.mjs) 先检查整词、局部语境和反例。半角片假名使用只读匹配副本。中点形式须有独立的整词依据。新增的对照词典只用于整词，不能用来拆分未收录的长串。数据、来源、许可见 [第三方声明](THIRD_PARTY_NOTICES.md)。日常构建和使用均不需要下载原始词典。
+
+复验需要安装项目的 npm 依赖、Python 版 Playwright 及其 Chromium 浏览器。请在项目根目录执行下列命令。完整回放还需要 Git 历史中的 2.8.0 安装包。比较第一轮预览包是可选步骤，运行前将其绝对路径赋给 `$previousZip`。
+
+```powershell
+npm.cmd test
+$groups = 'validation','holdout','discovery','blind','outside','fresh','finalcheck','nextnews','nextsites','frontier','reserve'
+foreach ($group in $groups) {
+  python tests/loanword_coverage_audit.py $group --stage collect
+  python tests/loanword_coverage_audit.py $group --stage baseline
+  if ($previousZip) { python tests/loanword_coverage_audit.py $group --stage previous --previous-zip $previousZip }
+  python tests/loanword_coverage_audit.py $group --stage final
+}
+python tests/loanword_coverage_summary.py
+npm.cmd run audit:live -- --coverage-sample reserve
+```
+
+- [回放工具](tests/loanword_coverage_audit.py) 比较 2.8.0 正式包、可选的第一轮预览包和本地 dist。正文仅保存在本机 `artifacts/coverage-next`。已有同哈希的本地语料时可省略 collect。重新抓取时会核对段落哈希，文章变更或源站拒绝访问都可能导致复抓失败。请勿因未命中改标签或哈希。
+- 正文每篇最多系统抽样 48 处。只有原位置单一完整标注、原词和语种前缀都符合参考值才计为严格命中。正确拆词、只命中部分以及原词有差异的均未计入。相同写法有多个来源时可用 contextual_expected 按文章收窄可接受答案。原两组沿用既有标签，其余组按 [缩略语表](tests/fixtures/loanword_web_clippings.json) 单独评估缩略语。抽样覆盖片假名，不覆盖仅使用拉丁字母的缩写。
+- 共 228 篇。前七组为已有的 148 篇，nextnews 和 nextsites 共 40 篇，frontier 另有 20 篇，三组首次回放后用于诊断和修正。reserve 为本轮最后封存的 20 篇，每类 4 篇。首测数据只保存在原测试环境中。参考标注由 AI 辅助整理，样本得分不能外推到全网。
+- 在线审计每类先尝试第一篇，仅在网页无法打开时按顺序尝试同类备用页并记录失败。扩展功能失败不替换网页。在线功能检查与固定正文整词评分独立。
+- 需要复建对照词表时，用 Python 3.11 以上执行 `python scripts/generate-corroborated-loanwords.py <UniDic-CWJ.zip> <JMdict英文JSON> <Kaikki日语JSONL>`。三个输入都须匹配脚本内固定的 SHA-256。
+
+## 2.8.0 更新
 
 - 打开外来语标注后，在「本页词表」查看正文标注次数、不同写法、正文外与折叠数量。点词可定位，可筛选未解释项，也能按顺序前后跳转。正文按网页的 article 区域识别，没有 article 时取主内容区或页面主体。
 - 可以在当前页面放大标注，单独开关品牌与专名、构词说明。标题里跨行的原词会进入词表，调整窗口大小后重新判断。不同分辨率下，行内标注与仅词表数量可能不同。

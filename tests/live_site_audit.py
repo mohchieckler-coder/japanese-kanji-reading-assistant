@@ -507,8 +507,30 @@ def audit_page(context, bundle, site):
 parser = argparse.ArgumentParser(description="Audit the extension against live Japanese websites")
 parser.add_argument("--limit", type=int, default=None, help="Only audit the first N selected sites")
 parser.add_argument("--category", action="append", choices=["news", "sports", "forum", "academic"])
+parser.add_argument("--coverage-sample", choices=["discovery", "blind", "outside", "fresh", "finalcheck", "nextnews", "nextsites", "frontier", "reserve"],
+                    help="Audit one real article of each type from a frozen language sample")
 arguments = parser.parse_args()
 selected_sites = [site for site in SITES if not arguments.category or site["category"] in arguments.category]
+if arguments.coverage_sample:
+    if arguments.category:
+        parser.error("--coverage-sample selects its own categories")
+    sample = arguments.coverage_sample
+    source = ROOT / "tests" / "fixtures" / f"loanword_web_{sample}.json"
+    selected_sites, seen = [], set()
+    articles = json.loads(source.read_text("utf8"))["sources"]
+    for article in articles:
+        if article["group"] in seen:
+            continue
+        seen.add(article["group"])
+        selected_sites.append({"name": article["id"], "category": article["group"], "url": article["url"]})
+        # Preselect the next article in the same category for navigation
+        # failures only. The primary URL and error remain in audit.json.
+        alternate = next((a for a in articles if a["group"] == article["group"]
+                          and a["id"] != article["id"]), None)
+        if alternate:
+            selected_sites[-1]["alternative"] = {"name": alternate["id"], "url": alternate["url"]}
+    ARTIFACTS = ROOT / "artifacts" / "coverage-next" / sample / "live"
+    REPORT_PATH = ARTIFACTS / "audit.json"
 if arguments.limit is not None:
     selected_sites = selected_sites[: arguments.limit]
 

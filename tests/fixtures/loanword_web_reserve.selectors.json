@@ -1,0 +1,17 @@
+{
+  "greenz.jp": ".article-content",
+  "www.homes.co.jp": ".articleBody .box",
+  "www.tokyoupdates.metro.tokyo.lg.jp": ".article__body",
+  "www.titech.ac.jp": "#mainIn .section",
+  "www.waseda.jp": ".post-body",
+  "news.mynavi.jp": "#js-articleBody",
+  "ai.watch.impress.co.jp": ".main-contents",
+  "car.watch.impress.co.jp": ".main-contents",
+  "www.zaikei.co.jp": "#article_body_weblio",
+  "www.parasapo.tokyo": ".single-content",
+  "basketballking.jp": ".entryContent",
+  "rugby-rp.com": ".article-box .txt-wrap",
+  "developers.cyberagent.co.jp": ".entry-content",
+  "engineering.mercari.com": ".page-content",
+  "techblog.lycorp.co.jp": ".post_content_wrap .content"
+}

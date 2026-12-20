@@ -167,14 +167,17 @@ test("requires complete katakana coverage and safely segments known compounds", 
   assert.deepEqual(findLoanwordMatches("コンピューターを使う").map(({ surface }) => surface), ["コンピューター"]);
   assert.deepEqual(findLoanwordMatches("（クーデター）、アルバイト先").map(({ surface }) => surface), ["クーデター", "アルバイト"]);
 
-  assert.deepEqual(findLoanwordMatches("スーパーコンピューター"), []);
+  // Both independent dictionaries now attest the entire lexical item.
+  assert.deepEqual(findLoanwordMatches("スーパーコンピューター").map(m => [m.surface, m.origin]),
+    [["スーパーコンピューター", "supercomputer"]]);
+  assert.deepEqual(findLoanwordMatches("フガフガコンピューター"), []);
   assert.deepEqual(
     findLoanwordMatches("ニュースサイト").map(({ surface, annotation }) => [surface, annotation]),
     [["ニュース", "news"], ["サイト", "site"]]
   );
   assert.deepEqual(
     findLoanwordMatches("オンラインゲーム").map(({ surface, annotation }) => [surface, annotation]),
-    [["オンライン", "online"], ["ゲーム", "game"]]
+    [["オンラインゲーム", "online game"]]
   );
   assert.deepEqual(findLoanwordMatches("ニュースピカピカ"), []);
   assert.deepEqual(findLoanwordMatches("データベース化").map(({ surface }) => surface), ["データベース"]);

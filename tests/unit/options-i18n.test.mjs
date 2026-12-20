@@ -14,6 +14,7 @@ test("management localization catalogs cover Chinese, English, Japanese, and Kor
     assert.deepEqual(i18n.catalogKeys(locale), referenceKeys, `${locale} catalog keys differ`);
     for (const key of referenceKeys) {
       const output = i18n.translate(locale, key, {
+        full: "スマートフォン",
         count: 2,
         total: 3,
         hint: "••••1234",

@@ -1,6 +1,6 @@
 // The DOM stays in the content script. The popup gets only the selected
 // katakana spellings and their local annotations, never surrounding text.
-const WORD = /[ァ-ヺーヽヾｦ-ﾟ\u3099\u309a]/u;
+const WORD = /[ァ-ヺーヽヾｦ-ﾟ・･－\u3099\u309a]/u;
 const SKIP_TEXT = "script,style,template,noscript,rt,rp,svg,math,textarea,select,button,pre,code," +
   "[hidden],[aria-hidden=true],[contenteditable]:not([contenteditable=false])," +
   "[data-jp-translation-ui],[data-jp-translation-controller]";
@@ -120,7 +120,7 @@ export function projectOrigins(group, matches) {
 
 export class OriginIndex {
   constructor() {
-    this.preferences = { large: false, brands: true, components: true };
+    this.preferences = { large: false, brands: true, components: true, abbreviations: true };
     this.revision = 0;
     this.rows = new WeakMap();
     this.targets = [];
@@ -135,6 +135,7 @@ export class OriginIndex {
     const { match, annotation, listOnly, start, end } = entry;
     const data = {
       surface: match.surface, annotation, listOnly,
+      ...(match.expansion ? { expansion: match.expansion } : {}),
       folded: node.dataset?.jpLoanwordCollapsible === "true",
       kind: match.entityKind ? "proper" : (match.kind || "lexical")
     };

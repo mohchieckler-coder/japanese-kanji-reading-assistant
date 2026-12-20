@@ -8,9 +8,9 @@ from playwright.sync_api import sync_playwright
 DIST = Path(__file__).resolve().parents[1] / "dist"
 MOCK = """
 window.fixture = {
-  enabled: false, revision: 0, preferences: {large: false, brands: true, components: true},
+  enabled: false, revision: 0, preferences: {large: false, brands: true, components: true, abbreviations: true},
   items: [
-    {surface: "ニュース", annotation: "news", kind: "lexical", inArticle: false},
+    {surface: "スマホ", annotation: "smartphone", expansion: "スマートフォン", kind: "abbreviation", inArticle: false},
     {surface: "キャリア", annotation: "career", kind: "contextual"},
     {surface: "ワークショップ", annotation: "workshop".repeat(9), kind: "lexical", folded: true},
     {surface: "レゴ", annotation: "LEGO", kind: "brand"},
@@ -21,7 +21,8 @@ window.fixture = {
 function snapshot() {
   const {enabled, preferences, revision} = fixture;
   const items = fixture.items.filter(i => (preferences.brands || i.kind !== "brand") &&
-    (preferences.components || i.kind !== "components")).map((i, index) => ({inArticle: true, ...i, index}));
+    (preferences.components || i.kind !== "components") &&
+    (preferences.abbreviations || i.kind !== "abbreviation")).map((i, index) => ({inArticle: true, ...i, index}));
   const shown = items.filter(i => i.annotation && !i.listOnly);
   const article = shown.filter(i => i.inArticle);
   return structuredClone({enabled, preferences, revision, items, count: shown.length,
@@ -91,6 +92,9 @@ def main():
             page.locator("#ui-language").select_option(locale)
             page.wait_for_function("() => !document.querySelector('#ui-language').disabled")
             assert panel.locator("summary").inner_text() == title
+            hint = rows.filter(has_text="スマホ").locator("small").inner_text()
+            assert "スマートフォン" in hint and "{full}" not in hint
+            assert page.locator("#loanword-abbreviations").is_checked()
             assert [s.split()[-1] for s in panel.locator("[data-metric]").all_text_contents()] == [
                 "3", "3", "1", "1", "1"
             ]
@@ -110,9 +114,12 @@ def main():
         assert rows.count() == 1 and rows.first.get_attribute("data-kind") == "unknown"
         locate("#loanword-next", 5)
         page.locator("#loanword-unknown-only").uncheck()
-        for control in ["large", "brands", "components"]:
+        for control in ["large", "brands", "components", "abbreviations"]:
             page.locator("#loanword-" + control).click()
-        assert page.evaluate("fixture.preferences") == {"large": True, "brands": False, "components": False}
+        assert page.evaluate("fixture.preferences") == {"large": True, "brands": False, "components": False, "abbreviations": False}
+        assert rows.count() == 3
+        assert rows.filter(has_text="スマホ").count() == 0
+        page.locator("#loanword-abbreviations").check()
         assert rows.count() == 4
         page.evaluate("fixture.items.push({...fixture.items[1]}); fixture.revision++")
         page.wait_for_function("() => document.querySelectorAll('#loanword-list button').length === 5")

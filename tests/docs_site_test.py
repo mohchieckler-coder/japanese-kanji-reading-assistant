@@ -13,10 +13,10 @@ ROOT = Path(__file__).resolve().parents[1]
 DOCS_ROOT = ROOT / "docs"
 ARTIFACTS = ROOT / "artifacts"
 PUBLIC_BASE = "https://mohchieckler-coder.github.io/japanese-kanji-reading-assistant/"
-VERSION = "2.8.0"
+VERSION = "2.8.1"
 ARCHIVE_PREFIX = f"japanese-furigana-ai-{VERSION}"
 DOWNLOAD = DOCS_ROOT / "downloads" / f"{ARCHIVE_PREFIX}.zip"
-EXPECTED_DOWNLOAD_SHA256 = "67C5AA6F681694D69D766D20CF9014DFB4F1673429C8EC81CBD221D3B0A3E261"
+EXPECTED_DOWNLOAD_SHA256 = "43DA080E2AE8ED10DBE29A8759AA30DC7BFA19FF8ADC1470B1FB752771402CF3"
 
 LOCALES = {
     "zh-CN": {
@@ -379,7 +379,13 @@ def assert_page_foundation(page, locale, page_type, actual_download_hash):
         assert actual_ids == REQUIRED_HOME_IDS, f"{locale}: missing required homepage sections {REQUIRED_HOME_IDS - actual_ids}"
         download_links = page.locator("a[download]")
         assert download_links.count() >= 2, f"{locale}: expected hero and installation downloads"
-        assert f"v{VERSION}" in page.locator(".download-product").inner_text()
+        product = page.locator(".download-product").inner_text()
+        assert f"v{VERSION}" in product
+        size = f"{DOWNLOAD.stat().st_size / 1024 / 1024:.1f} MiB"
+        assert (size.replace(".", ",") if locale == "vi" else size) in product
+        assert f"V{VERSION}" in page.locator(".eyebrow").first.inner_text()
+        assert f"v{VERSION}" in download_links.first.inner_text()
+        assert f"v{VERSION}" in page.locator(".site-footer").inner_text()
         assert VERSION in page.locator(".release-summary").inner_text()
         assert page.locator(".update-guide code").all_text_contents() == ["manifest.json", "chrome://extensions"]
         assert page.locator(".download-hash").evaluate("(el) => el.scrollWidth <= el.clientWidth + 1")
